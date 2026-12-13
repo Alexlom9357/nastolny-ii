@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import scrolledtext, ttk
 import urllib.error
 import urllib.request
+import webbrowser
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
@@ -100,6 +101,22 @@ class LocalAIApp:
         )
         clear_btn.pack(side=tk.RIGHT)
 
+        photo_btn = tk.Button(
+            top_frame,
+            text="🎨 Генератор фото",
+            command=self.open_fooocus,
+            bg="#cba6f7",
+            fg="#11111b",
+            activebackground="#b4befe",
+            activeforeground="#11111b",
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+        )
+        photo_btn.pack(side=tk.RIGHT, padx=(0, 8))
+
         # Input area (pack at bottom first so it's never hidden)
         input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
         input_frame.pack(side=tk.BOTTOM, fill=tk.X)
@@ -172,6 +189,44 @@ class LocalAIApp:
             self.chat_box.insert(tk.END, text)
         self.chat_box.see(tk.END)
         self.chat_box.config(state=tk.DISABLED)
+
+    def open_fooocus(self):
+        def _launch():
+            fooocus_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Fooocus")
+            py_exe = os.path.join(fooocus_dir, ".venv", "Scripts", "python.exe")
+            entry = os.path.join(fooocus_dir, "entry_with_update.py")
+            if not os.path.isfile(py_exe) or not os.path.isfile(entry):
+                self.root.after(0, lambda: self.append_text("\n[Fooocus ещё устанавливается или не найден]\n\n", "system"))
+                return
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:7865", timeout=1) as resp:
+                    if resp.status == 200:
+                        webbrowser.open("http://127.0.0.1:7865")
+                        return
+            except Exception:
+                pass
+            self.root.after(0, lambda: self.append_text("\n[Запускаю генератор фото Fooocus, подождите 10-20 сек...]\n\n", "system"))
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            subprocess.Popen(
+                [py_exe, entry, "--listen", "127.0.0.1", "--port", "7865"],
+                cwd=fooocus_dir,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            for _ in range(30):
+                time.sleep(1)
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:7865", timeout=1) as resp:
+                        if resp.status == 200:
+                            webbrowser.open("http://127.0.0.1:7865")
+                            return
+                except Exception:
+                    continue
+
+        threading.Thread(target=_launch, daemon=True).start()
 
     def clear_chat(self):
         if self.is_generating:
