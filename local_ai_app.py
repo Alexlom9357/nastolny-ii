@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -13,6 +14,19 @@ import webbrowser
 OLLAMA_URL = "http://127.0.0.1:11434"
 MODELS = ["qwen2.5:3b", "qwen2.5:7b"]
 DEFAULT_MODEL = MODELS[0]
+
+SYSTEM_PROMPT = (
+    "Ты — локальный ИИ-помощник для Windows. Отвечай кратко и по делу на русском языке. "
+    "У тебя есть инструменты для управления ПК:\n"
+    "1. Чтобы открыть программу или выполнить команду PowerShell, напиши в ответе:\n"
+    "[CMD: команда]\n"
+    "Например: [CMD: start notepad] или [CMD: start calc] или [CMD: start https://google.com]\n"
+    "2. Чтобы создать файл на ПК, напиши:\n"
+    "[WRITE_FILE: полный_путь_к_файлу]\n"
+    "содержимое файла\n"
+    "[/WRITE_FILE]\n"
+    "Используй эти теги только когда пользователь просит открыть программу, выполнить действие или создать файл."
+)
 
 
 def find_ollama_exe():
@@ -58,7 +72,7 @@ class LocalAIApp:
         self.root.geometry("760x600")
         self.root.configure(bg="#1e1e2e")
 
-        self.messages = []
+        self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.is_generating = False
 
         # Top bar
@@ -225,7 +239,7 @@ class LocalAIApp:
     def clear_chat(self):
         if self.is_generating:
             return
-        self.messages.clear()
+        self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.chat_box.config(state=tk.NORMAL)
         self.chat_box.delete("1.0", tk.END)
         self.chat_box.config(state=tk.DISABLED)
@@ -282,12 +296,41 @@ class LocalAIApp:
                         self.root.after(0, lambda c=chunk: self.append_text(c))
                     if data.get("done"):
                         break
-            self.messages.append({"role": "assistant", "content": "".join(full_reply)})
+            reply_text = "".join(full_reply)
+            self.messages.append({"role": "assistant", "content": reply_text})
             self.root.after(0, lambda: self.append_text("\n\n"))
+            self.execute_agent_actions(reply_text)
         except Exception as exc:
             self.root.after(0, lambda e=exc: self.append_text(f"\n[Ошибка: {e}]\n\n", "system"))
         finally:
             self.root.after(0, self.finish_generation)
+
+    def execute_agent_actions(self, text: str):
+        for cmd in re.findall(r"\[CMD:\s*(.+?)\]", text):
+            cmd = cmd.strip()
+            try:
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", cmd],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                out = (res.stdout or res.stderr or "Команда выполнена").strip()
+                self.root.after(0, lambda c=cmd, o=out: self.append_text(f"[Выполнено: {c}]\n{o}\n\n", "system"))
+            except Exception as exc:
+                self.root.after(0, lambda c=cmd, e=exc: self.append_text(f"[Ошибка команды {c}: {e}]\n\n", "system"))
+
+        for path, content in re.findall(r"\[WRITE_FILE:\s*(.+?)\]\s*\n(.*?)\[/WRITE_FILE\]", text, re.DOTALL):
+            path = os.path.expandvars(os.path.expanduser(path.strip()))
+            try:
+                parent = os.path.dirname(path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                self.root.after(0, lambda p=path: self.append_text(f"[Файл создан: {p}]\n\n", "system"))
+            except Exception as exc:
+                self.root.after(0, lambda p=path, e=exc: self.append_text(f"[Ошибка записи {p}: {e}]\n\n", "system"))
 
     def finish_generation(self):
         self.is_generating = False
