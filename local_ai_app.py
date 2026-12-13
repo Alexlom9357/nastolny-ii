@@ -100,6 +100,43 @@ class LocalAIApp:
         )
         clear_btn.pack(side=tk.RIGHT)
 
+        # Input area (pack at bottom first so it's never hidden)
+        input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
+        input_frame.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.input_text = tk.Text(
+            input_frame,
+            height=3,
+            wrap=tk.WORD,
+            bg="#313244",
+            fg="#cdd6f4",
+            font=("Segoe UI", 11),
+            relief=tk.FLAT,
+            padx=10,
+            pady=8,
+            insertbackground="#cdd6f4",
+        )
+        self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        self.input_text.bind("<Return>", self.on_enter)
+        self.input_text.bind("<Shift-Return>", lambda e: None)
+        self.input_text.focus_set()
+
+        self.send_btn = tk.Button(
+            input_frame,
+            text="Отправить",
+            command=self.send_message,
+            bg="#89b4fa",
+            fg="#11111b",
+            activebackground="#74c7ec",
+            activeforeground="#11111b",
+            relief=tk.FLAT,
+            padx=16,
+            pady=10,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        )
+        self.send_btn.pack(side=tk.RIGHT, fill=tk.Y)
+
         # Chat history
         self.chat_box = scrolledtext.ScrolledText(
             root,
@@ -117,42 +154,6 @@ class LocalAIApp:
         self.chat_box.tag_config("user", foreground="#89b4fa", font=("Segoe UI", 11, "bold"))
         self.chat_box.tag_config("ai", foreground="#a6e3a1", font=("Segoe UI", 11, "bold"))
         self.chat_box.tag_config("system", foreground="#f38ba8", font=("Segoe UI", 10, "italic"))
-
-        # Input area
-        input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
-        input_frame.pack(fill=tk.X)
-
-        self.input_text = tk.Text(
-            input_frame,
-            height=3,
-            wrap=tk.WORD,
-            bg="#313244",
-            fg="#cdd6f4",
-            font=("Segoe UI", 11),
-            relief=tk.FLAT,
-            padx=10,
-            pady=8,
-            insertbackground="#cdd6f4",
-        )
-        self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
-        self.input_text.bind("<Return>", self.on_enter)
-        self.input_text.bind("<Shift-Return>", lambda e: None)
-
-        self.send_btn = tk.Button(
-            input_frame,
-            text="Отправить",
-            command=self.send_message,
-            bg="#89b4fa",
-            fg="#11111b",
-            activebackground="#74c7ec",
-            activeforeground="#11111b",
-            relief=tk.FLAT,
-            padx=16,
-            pady=10,
-            font=("Segoe UI", 10, "bold"),
-            cursor="hand2",
-        )
-        self.send_btn.pack(side=tk.RIGHT, fill=tk.Y)
 
         threading.Thread(target=self.init_backend, daemon=True).start()
 
