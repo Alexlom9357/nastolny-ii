@@ -10,6 +10,15 @@ import urllib.error
 import urllib.request
 import webbrowser
 
+try:
+    import numpy as np
+    import pyttsx3
+    import sounddevice as sd
+    from faster_whisper import WhisperModel
+    VOICE_AVAILABLE = True
+except Exception:
+    VOICE_AVAILABLE = False
+
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 MODELS = ["qwen2.5:3b", "qwen2.5:7b"]
@@ -74,6 +83,9 @@ class LocalAIApp:
 
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.is_generating = False
+        self.is_recording = False
+        self.whisper_model = None
+        self.tts_enabled = tk.BooleanVar(value=True)
 
         # Top bar
         top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
@@ -131,6 +143,20 @@ class LocalAIApp:
         )
         photo_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
+        tts_check = tk.Checkbutton(
+            top_frame,
+            text="🔊 Озвучка",
+            variable=self.tts_enabled,
+            bg="#181825",
+            fg="#cdd6f4",
+            selectcolor="#313244",
+            activebackground="#181825",
+            activeforeground="#cdd6f4",
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        tts_check.pack(side=tk.RIGHT, padx=(0, 8))
+
         # Input area (pack at bottom first so it's never hidden)
         input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
         input_frame.pack(side=tk.BOTTOM, fill=tk.X)
@@ -167,6 +193,22 @@ class LocalAIApp:
             cursor="hand2",
         )
         self.send_btn.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.voice_btn = tk.Button(
+            input_frame,
+            text="🎤 Голос",
+            command=self.toggle_voice_input,
+            bg="#a6e3a1",
+            fg="#11111b",
+            activebackground="#94e2d5",
+            activeforeground="#11111b",
+            relief=tk.FLAT,
+            padx=12,
+            pady=10,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        )
+        self.voice_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8))
 
         # Chat history
         self.chat_box = scrolledtext.ScrolledText(
@@ -300,6 +342,8 @@ class LocalAIApp:
             self.messages.append({"role": "assistant", "content": reply_text})
             self.root.after(0, lambda: self.append_text("\n\n"))
             self.execute_agent_actions(reply_text)
+            if self.tts_enabled.get() and VOICE_AVAILABLE:
+                threading.Thread(target=self.speak_text, args=(reply_text,), daemon=True).start()
         except Exception as exc:
             self.root.after(0, lambda e=exc: self.append_text(f"\n[Ошибка: {e}]\n\n", "system"))
         finally:
@@ -331,6 +375,56 @@ class LocalAIApp:
                 self.root.after(0, lambda p=path: self.append_text(f"[Файл создан: {p}]\n\n", "system"))
             except Exception as exc:
                 self.root.after(0, lambda p=path, e=exc: self.append_text(f"[Ошибка записи {p}: {e}]\n\n", "system"))
+
+    def speak_text(self, text: str):
+        clean = re.sub(r"\[CMD:.*?\]", "", text)
+        clean = re.sub(r"\[WRITE_FILE:.*?\[/WRITE_FILE\]", "", clean, flags=re.DOTALL).strip()
+        if not clean:
+            return
+        try:
+            engine = pyttsx3.init()
+            engine.setProperty("rate", 175)
+            engine.say(clean)
+            engine.runAndWait()
+        except Exception:
+            pass
+
+    def toggle_voice_input(self):
+        if not VOICE_AVAILABLE:
+            self.append_text("[Голосовые библиотеки ещё устанавливаются или не найдены]\n\n", "system")
+            return
+        if self.is_recording or self.is_generating:
+            return
+        self.is_recording = True
+        self.voice_btn.config(text="🔴 Слушаю (5с)...", bg="#f38ba8")
+        threading.Thread(target=self._record_and_transcribe, daemon=True).start()
+
+    def _record_and_transcribe(self):
+        try:
+            fs = 16000
+            seconds = 5
+            audio = sd.rec(int(seconds * fs), samplerate=fs, channels=1, dtype="float32")
+            sd.wait()
+            audio_np = np.squeeze(audio)
+            if self.whisper_model is None:
+                self.root.after(0, lambda: self.voice_btn.config(text="⏳ Загрузка Whisper..."))
+                self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+            segments, _ = self.whisper_model.transcribe(audio_np, language="ru")
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+            if text:
+                self.root.after(0, lambda t=text: self._send_voice_text(t))
+            else:
+                self.root.after(0, lambda: self.append_text("[Речь не распознана]\n\n", "system"))
+        except Exception as exc:
+            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка микрофона: {e}]\n\n", "system"))
+        finally:
+            self.is_recording = False
+            self.root.after(0, lambda: self.voice_btn.config(text="🎤 Голос", bg="#a6e3a1"))
+
+    def _send_voice_text(self, text: str):
+        self.input_text.delete("1.0", tk.END)
+        self.input_text.insert("1.0", text)
+        self.send_message()
 
     def finish_generation(self):
         self.is_generating = False
