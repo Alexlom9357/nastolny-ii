@@ -25,7 +25,7 @@ MODELS = ["qwen2.5:3b", "qwen2.5:7b"]
 DEFAULT_MODEL = MODELS[0]
 
 SYSTEM_PROMPT = (
-    "Ты — локальный ИИ-помощник для Windows. Отвечай кратко и по делу на русском языке. "
+    "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows. Отвечай кратко и по делу на русском языке. "
     "У тебя есть инструменты для управления ПК:\n"
     "1. Чтобы открыть программу или выполнить команду PowerShell, напиши в ответе:\n"
     "[CMD: команда]\n"
@@ -77,7 +77,7 @@ def ensure_ollama_running():
 class LocalAIApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Локальный ИИ — Qwen 2.5")
+        self.root.title("Алекс — Настольный ИИ")
         self.root.geometry("760x600")
         self.root.configure(bg="#1e1e2e")
 
@@ -86,6 +86,7 @@ class LocalAIApp:
         self.is_recording = False
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
+        self.wake_enabled = tk.BooleanVar(value=False)
 
         # Top bar
         top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
@@ -156,6 +157,21 @@ class LocalAIApp:
             cursor="hand2",
         )
         tts_check.pack(side=tk.RIGHT, padx=(0, 8))
+
+        wake_check = tk.Checkbutton(
+            top_frame,
+            text="👂 Ждать 'Алекс'",
+            variable=self.wake_enabled,
+            command=self.toggle_wake_word,
+            bg="#181825",
+            fg="#cdd6f4",
+            selectcolor="#313244",
+            activebackground="#181825",
+            activeforeground="#cdd6f4",
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        wake_check.pack(side=tk.RIGHT, padx=(0, 8))
 
         # Input area (pack at bottom first so it's never hidden)
         input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
@@ -420,6 +436,45 @@ class LocalAIApp:
         finally:
             self.is_recording = False
             self.root.after(0, lambda: self.voice_btn.config(text="🎤 Голос", bg="#a6e3a1"))
+
+    def toggle_wake_word(self):
+        if not VOICE_AVAILABLE:
+            self.wake_enabled.set(False)
+            self.append_text("[Голосовые библиотеки не найдены]\n\n", "system")
+            return
+        if self.wake_enabled.get():
+            self.append_text("[Режим ожидания 'Алекс' включён]\n\n", "system")
+            threading.Thread(target=self._wake_loop, daemon=True).start()
+        else:
+            self.append_text("[Режим ожидания 'Алекс' выключен]\n\n", "system")
+
+    def _wake_loop(self):
+        fs = 16000
+        while self.wake_enabled.get():
+            if self.is_recording or self.is_generating:
+                time.sleep(0.5)
+                continue
+            try:
+                audio = sd.rec(int(3 * fs), samplerate=fs, channels=1, dtype="float32")
+                sd.wait()
+                if not self.wake_enabled.get():
+                    break
+                audio_np = np.squeeze(audio)
+                if np.max(np.abs(audio_np)) < 0.02:
+                    continue
+                if self.whisper_model is None:
+                    self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+                segments, _ = self.whisper_model.transcribe(audio_np, language="ru")
+                text = " ".join(seg.text.strip() for seg in segments).strip()
+                lower = text.lower()
+                if "алекс" in lower or "alex" in lower:
+                    cmd = re.sub(r"(?i)^.*?(алекс|alex)[,:\s]*", "", text).strip()
+                    if cmd:
+                        self.root.after(0, lambda c=cmd: self._send_voice_text(c))
+                    else:
+                        self.root.after(0, self.toggle_voice_input)
+            except Exception:
+                time.sleep(1)
 
     def _send_voice_text(self, text: str):
         self.input_text.delete("1.0", tk.END)
