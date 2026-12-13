@@ -450,20 +450,28 @@ class LocalAIApp:
 
     def _wake_loop(self):
         fs = 16000
+        if self.whisper_model is None:
+            self.root.after(0, lambda: self.append_text("[Загружаю голосовую модель Whisper (140 МБ, один раз)...]\n\n", "system"))
+            try:
+                self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+                self.root.after(0, lambda: self.append_text("[Голосовая модель готова! Алекс слушает...]\n\n", "system"))
+            except Exception as exc:
+                self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка загрузки Whisper: {e}]\n\n", "system"))
+                self.root.after(0, lambda: self.wake_enabled.set(False))
+                return
+
         while self.wake_enabled.get():
             if self.is_recording or self.is_generating:
                 time.sleep(0.5)
                 continue
             try:
-                audio = sd.rec(int(3 * fs), samplerate=fs, channels=1, dtype="float32")
+                audio = sd.rec(int(4 * fs), samplerate=fs, channels=1, dtype="float32")
                 sd.wait()
                 if not self.wake_enabled.get():
                     break
                 audio_np = np.squeeze(audio)
-                if np.max(np.abs(audio_np)) < 0.02:
+                if np.max(np.abs(audio_np)) < 0.015:
                     continue
-                if self.whisper_model is None:
-                    self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
                 segments, _ = self.whisper_model.transcribe(audio_np, language="ru")
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
