@@ -493,9 +493,9 @@ class LocalAIApp:
                 if not self.wake_enabled.get():
                     break
                 audio_np = np.squeeze(audio)
-                if np.max(np.abs(audio_np)) < 0.015:
+                if np.max(np.abs(audio_np)) < 0.008:
                     continue
-                segments, _ = self.whisper_model.transcribe(audio_np, language="ru")
+                segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1)
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
                 if "алекс" in lower or "alex" in lower:
