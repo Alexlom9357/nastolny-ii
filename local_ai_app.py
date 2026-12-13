@@ -447,7 +447,7 @@ class LocalAIApp:
             audio_np = np.squeeze(audio)
             if self.whisper_model is None:
                 self.root.after(0, lambda: self.voice_btn.config(text="⏳ Загрузка Whisper..."))
-                self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+                self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
             segments, _ = self.whisper_model.transcribe(audio_np, language="ru")
             text = " ".join(seg.text.strip() for seg in segments).strip()
             if text:
@@ -474,9 +474,9 @@ class LocalAIApp:
     def _wake_loop(self):
         fs = 16000
         if self.whisper_model is None:
-            self.root.after(0, lambda: self.append_text("[Загружаю голосовую модель Whisper (140 МБ, один раз)...]\n\n", "system"))
+            self.root.after(0, lambda: self.append_text("[Загружаю точную голосовую модель Whisper small (~460 МБ, один раз)...]\n\n", "system"))
             try:
-                self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+                self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
                 self.root.after(0, lambda: self.append_text("[Голосовая модель готова! Алекс слушает...]\n\n", "system"))
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка загрузки Whisper: {e}]\n\n", "system"))
