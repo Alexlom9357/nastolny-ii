@@ -4,13 +4,14 @@ import subprocess
 import threading
 import time
 import tkinter as tk
-from tkinter import scrolledtext
+from tkinter import scrolledtext, ttk
 import urllib.error
 import urllib.request
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
-DEFAULT_MODEL = "qwen2.5:7b"
+MODELS = ["qwen2.5:3b", "qwen2.5:7b"]
+DEFAULT_MODEL = MODELS[0]
 
 
 def find_ollama_exe():
@@ -71,6 +72,17 @@ class LocalAIApp:
             font=("Segoe UI", 10, "bold"),
         )
         self.status_label.pack(side=tk.LEFT)
+
+        self.model_var = tk.StringVar(value=DEFAULT_MODEL)
+        model_menu = ttk.Combobox(
+            top_frame,
+            textvariable=self.model_var,
+            values=MODELS,
+            state="readonly",
+            width=13,
+            font=("Segoe UI", 9),
+        )
+        model_menu.pack(side=tk.LEFT, padx=(12, 0))
 
         clear_btn = tk.Button(
             top_frame,
@@ -193,9 +205,11 @@ class LocalAIApp:
     def query_ollama(self):
         self.root.after(0, lambda: self.append_text("ИИ: ", "ai"))
         payload = json.dumps({
-            "model": DEFAULT_MODEL,
+            "model": self.model_var.get(),
             "messages": self.messages,
             "stream": True,
+            "keep_alive": "30m",
+            "options": {"num_ctx": 2048},
         }).encode("utf-8")
 
         req = urllib.request.Request(
