@@ -161,23 +161,6 @@ class LocalAIApp:
         input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
         input_frame.pack(side=tk.BOTTOM, fill=tk.X)
 
-        self.input_text = tk.Text(
-            input_frame,
-            height=3,
-            wrap=tk.WORD,
-            bg="#313244",
-            fg="#cdd6f4",
-            font=("Segoe UI", 11),
-            relief=tk.FLAT,
-            padx=10,
-            pady=8,
-            insertbackground="#cdd6f4",
-        )
-        self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
-        self.input_text.bind("<Return>", self.on_enter)
-        self.input_text.bind("<Shift-Return>", lambda e: None)
-        self.input_text.focus_set()
-
         self.send_btn = tk.Button(
             input_frame,
             text="Отправить",
@@ -209,6 +192,23 @@ class LocalAIApp:
             cursor="hand2",
         )
         self.voice_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8))
+
+        self.input_text = tk.Text(
+            input_frame,
+            height=3,
+            wrap=tk.WORD,
+            bg="#313244",
+            fg="#cdd6f4",
+            font=("Segoe UI", 11),
+            relief=tk.FLAT,
+            padx=10,
+            pady=8,
+            insertbackground="#cdd6f4",
+        )
+        self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        self.input_text.bind("<Return>", self.on_enter)
+        self.input_text.bind("<Shift-Return>", lambda e: None)
+        self.input_text.focus_set()
 
         # Chat history
         self.chat_box = scrolledtext.ScrolledText(
