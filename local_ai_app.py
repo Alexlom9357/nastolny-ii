@@ -25,16 +25,16 @@ MODELS = ["qwen2.5:3b", "qwen2.5:7b"]
 DEFAULT_MODEL = MODELS[0]
 
 SYSTEM_PROMPT = (
-    "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows. Отвечай кратко и по делу на русском языке. "
-    "У тебя есть инструменты для управления ПК:\n"
-    "1. Чтобы открыть программу или выполнить команду PowerShell, напиши в ответе:\n"
-    "[CMD: команда]\n"
-    "Например: [CMD: start notepad] или [CMD: start calc] или [CMD: start https://google.com]\n"
-    "2. Чтобы создать файл на ПК, напиши:\n"
+    "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows (как Сири или Джарвис). Отвечай кратко и по делу на русском языке. "
+    "У тебя есть инструменты:\n"
+    "1. Поиск в интернете (погода, новости, факты): напиши ТОЛЬКО тег [SEARCH: поисковый запрос]\n"
+    "2. Открыть программу, сайт или выполнить команду PowerShell (громкость, выключение, запуск игр/программ): напиши [CMD: команда]\n"
+    "Примеры: [CMD: start notepad], [CMD: start calc], [CMD: start https://youtube.com], [CMD: start explorer]\n"
+    "3. Создать файл на ПК:\n"
     "[WRITE_FILE: полный_путь_к_файлу]\n"
-    "содержимое файла\n"
+    "содержимое\n"
     "[/WRITE_FILE]\n"
-    "Используй эти теги только когда пользователь просит открыть программу, выполнить действие или создать файл."
+    "Используй теги только когда нужно выполнить действие или найти актуальную информацию в сети."
 )
 
 
@@ -391,6 +391,23 @@ class LocalAIApp:
                 self.root.after(0, lambda p=path: self.append_text(f"[Файл создан: {p}]\n\n", "system"))
             except Exception as exc:
                 self.root.after(0, lambda p=path, e=exc: self.append_text(f"[Ошибка записи {p}: {e}]\n\n", "system"))
+
+        for query in re.findall(r"\[SEARCH:\s*(.+?)\]", text):
+            query = query.strip()
+            self.root.after(0, lambda q=query: self.append_text(f"[Ищу в интернете: {q}...]\n", "system"))
+            try:
+                import urllib.parse
+                url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    html = resp.read().decode("utf-8", errors="ignore")
+                snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.DOTALL)
+                clean_snippets = [re.sub(r"<[^>]+>", "", s).strip() for s in snippets[:4]]
+                summary = "\n".join(clean_snippets) if clean_snippets else "Ничего не найдено."
+                self.messages.append({"role": "user", "content": f"Результаты поиска по запросу '{query}':\n{summary}\nОтветь пользователю кратко на основе этих данных."})
+                self.root.after(0, lambda: threading.Thread(target=self.query_ollama, daemon=True).start())
+            except Exception as exc:
+                self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка поиска: {e}]\n\n", "system"))
 
     def speak_text(self, text: str):
         clean = re.sub(r"\[CMD:.*?\]", "", text)
