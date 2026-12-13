@@ -498,12 +498,14 @@ class LocalAIApp:
                 segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1)
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
-                if "алекс" in lower or "alex" in lower:
-                    cmd = re.sub(r"(?i)^.*?(алекс|alex)[,:\s]*", "", text).strip()
+                if any(w in lower for w in ("алекс", "alex", "олекс", "аликс")):
+                    cmd = re.sub(r"(?i)^.*?(алекс|alex|олекс|аликс)[,:\s]*", "", text).strip()
                     if cmd:
                         self.root.after(0, lambda c=cmd: self._send_voice_text(c))
                     else:
                         self.root.after(0, self.toggle_voice_input)
+                elif text:
+                    self.root.after(0, lambda t=text: self.append_text(f"[Мимо (нет 'Алекс'): {t}]\n", "system"))
             except Exception:
                 time.sleep(1)
 
