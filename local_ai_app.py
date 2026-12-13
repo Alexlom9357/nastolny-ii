@@ -402,13 +402,9 @@ class LocalAIApp:
             query = query.strip()
             self.root.after(0, lambda q=query: self.append_text(f"[Ищу в интернете: {q}...]\n", "system"))
             try:
-                import urllib.parse
-                url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    html = resp.read().decode("utf-8", errors="ignore")
-                snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.DOTALL)
-                clean_snippets = [re.sub(r"<[^>]+>", "", s).strip() for s in snippets[:4]]
+                from ddgs import DDGS
+                results = list(DDGS().text(query, max_results=4))
+                clean_snippets = [f"- {r.get('title', '')}: {r.get('body', '')}" for r in results]
                 summary = "\n".join(clean_snippets) if clean_snippets else "Ничего не найдено."
                 self.messages.append({"role": "user", "content": f"Результаты поиска по запросу '{query}':\n{summary}\nОтветь пользователю кратко на основе этих данных."})
                 self.root.after(0, lambda: threading.Thread(target=self.query_ollama, daemon=True).start())
