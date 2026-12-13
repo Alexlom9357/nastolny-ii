@@ -1,0 +1,6 @@
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+.webui_secret_key

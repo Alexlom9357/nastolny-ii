@@ -1,0 +1,236 @@
+import json
+import os
+import subprocess
+import threading
+import time
+import tkinter as tk
+from tkinter import scrolledtext
+import urllib.error
+import urllib.request
+
+
+OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_MODEL = "qwen2.5:7b"
+
+
+def find_ollama_exe():
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    candidate = os.path.join(local_app, "Programs", "Ollama", "ollama.exe")
+    if os.path.isfile(candidate):
+        return candidate
+    return "ollama"
+
+
+def is_ollama_running():
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def ensure_ollama_running():
+    if is_ollama_running():
+        return True
+    exe = find_ollama_exe()
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    subprocess.Popen(
+        [exe, "serve"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        startupinfo=startupinfo,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    for _ in range(20):
+        time.sleep(0.5)
+        if is_ollama_running():
+            return True
+    return False
+
+
+class LocalAIApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("Локальный ИИ — Qwen 2.5")
+        self.root.geometry("760x600")
+        self.root.configure(bg="#1e1e2e")
+
+        self.messages = []
+        self.is_generating = False
+
+        # Top bar
+        top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
+        top_frame.pack(fill=tk.X)
+
+        self.status_label = tk.Label(
+            top_frame,
+            text="Запуск Ollama...",
+            fg="#f9e2af",
+            bg="#181825",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.status_label.pack(side=tk.LEFT)
+
+        clear_btn = tk.Button(
+            top_frame,
+            text="Очистить чат",
+            command=self.clear_chat,
+            bg="#313244",
+            fg="#cdd6f4",
+            activebackground="#45475a",
+            activeforeground="#cdd6f4",
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        clear_btn.pack(side=tk.RIGHT)
+
+        # Chat history
+        self.chat_box = scrolledtext.ScrolledText(
+            root,
+            wrap=tk.WORD,
+            bg="#1e1e2e",
+            fg="#cdd6f4",
+            font=("Segoe UI", 11),
+            relief=tk.FLAT,
+            padx=14,
+            pady=12,
+            insertbackground="#cdd6f4",
+            state=tk.DISABLED,
+        )
+        self.chat_box.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 4))
+        self.chat_box.tag_config("user", foreground="#89b4fa", font=("Segoe UI", 11, "bold"))
+        self.chat_box.tag_config("ai", foreground="#a6e3a1", font=("Segoe UI", 11, "bold"))
+        self.chat_box.tag_config("system", foreground="#f38ba8", font=("Segoe UI", 10, "italic"))
+
+        # Input area
+        input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
+        input_frame.pack(fill=tk.X)
+
+        self.input_text = tk.Text(
+            input_frame,
+            height=3,
+            wrap=tk.WORD,
+            bg="#313244",
+            fg="#cdd6f4",
+            font=("Segoe UI", 11),
+            relief=tk.FLAT,
+            padx=10,
+            pady=8,
+            insertbackground="#cdd6f4",
+        )
+        self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        self.input_text.bind("<Return>", self.on_enter)
+        self.input_text.bind("<Shift-Return>", lambda e: None)
+
+        self.send_btn = tk.Button(
+            input_frame,
+            text="Отправить",
+            command=self.send_message,
+            bg="#89b4fa",
+            fg="#11111b",
+            activebackground="#74c7ec",
+            activeforeground="#11111b",
+            relief=tk.FLAT,
+            padx=16,
+            pady=10,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        )
+        self.send_btn.pack(side=tk.RIGHT, fill=tk.Y)
+
+        threading.Thread(target=self.init_backend, daemon=True).start()
+
+    def init_backend(self):
+        ok = ensure_ollama_running()
+        if ok:
+            self.root.after(0, lambda: self.status_label.config(text=f"Готов ({DEFAULT_MODEL})", fg="#a6e3a1"))
+        else:
+            self.root.after(0, lambda: self.status_label.config(text="Ошибка: Ollama не отвечает", fg="#f38ba8"))
+
+    def append_text(self, text, tag=None):
+        self.chat_box.config(state=tk.NORMAL)
+        if tag:
+            self.chat_box.insert(tk.END, text, tag)
+        else:
+            self.chat_box.insert(tk.END, text)
+        self.chat_box.see(tk.END)
+        self.chat_box.config(state=tk.DISABLED)
+
+    def clear_chat(self):
+        if self.is_generating:
+            return
+        self.messages.clear()
+        self.chat_box.config(state=tk.NORMAL)
+        self.chat_box.delete("1.0", tk.END)
+        self.chat_box.config(state=tk.DISABLED)
+
+    def on_enter(self, event):
+        if not (event.state & 0x1):  # Shift not pressed
+            self.send_message()
+            return "break"
+        return None
+
+    def send_message(self):
+        if self.is_generating:
+            return
+        prompt = self.input_text.get("1.0", tk.END).strip()
+        if not prompt:
+            return
+        self.input_text.delete("1.0", tk.END)
+
+        self.append_text("Вы: ", "user")
+        self.append_text(prompt + "\n\n")
+        self.messages.append({"role": "user", "content": prompt})
+
+        self.is_generating = True
+        self.send_btn.config(state=tk.DISABLED, text="Думаю...")
+        threading.Thread(target=self.query_ollama, daemon=True).start()
+
+    def query_ollama(self):
+        self.root.after(0, lambda: self.append_text("ИИ: ", "ai"))
+        payload = json.dumps({
+            "model": DEFAULT_MODEL,
+            "messages": self.messages,
+            "stream": True,
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            f"{OLLAMA_URL}/api/chat",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        full_reply = []
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                for raw_line in resp:
+                    if not raw_line:
+                        continue
+                    data = json.loads(raw_line.decode("utf-8"))
+                    chunk = data.get("message", {}).get("content", "")
+                    if chunk:
+                        full_reply.append(chunk)
+                        self.root.after(0, lambda c=chunk: self.append_text(c))
+                    if data.get("done"):
+                        break
+            self.messages.append({"role": "assistant", "content": "".join(full_reply)})
+            self.root.after(0, lambda: self.append_text("\n\n"))
+        except Exception as exc:
+            self.root.after(0, lambda e=exc: self.append_text(f"\n[Ошибка: {e}]\n\n", "system"))
+        finally:
+            self.root.after(0, self.finish_generation)
+
+    def finish_generation(self):
+        self.is_generating = False
+        self.send_btn.config(state=tk.NORMAL, text="Отправить")
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = LocalAIApp(root)
+    root.mainloop()
