@@ -291,7 +291,7 @@ class LocalAIApp:
                         return
             except Exception:
                 pass
-            self.root.after(0, lambda: self.append_text("\n[Запускаю Fooocus... При первом запуске скачается модель (~6.5 ГБ), прогресс виден в открывшемся окне]\n\n", "system"))
+            self.root.after(0, lambda: self.append_text("\n[Запускаю генератор фото Fooocus, подождите ~15 сек...]\n\n", "system"))
             subprocess.Popen(
                 [py_exe, entry, "--listen", "127.0.0.1", "--port", "7865"],
                 cwd=fooocus_dir,
