@@ -424,13 +424,39 @@ class LocalAIApp:
         self.voice_btn.config(text="🔴 Слушаю (5с)...", bg="#f38ba8")
         threading.Thread(target=self._record_and_transcribe, daemon=True).start()
 
+    def _record_until_silence(self, max_seconds=20, silence_limit=1.5, threshold=0.01):
+        fs = 16000
+        block_sec = 0.5
+        block_samples = int(fs * block_sec)
+        chunks = []
+        silent_time = 0.0
+        heard_speech = False
+        max_blocks = int(max_seconds / block_sec)
+
+        for _ in range(max_blocks):
+            block = sd.rec(block_samples, samplerate=fs, channels=1, dtype="float32")
+            sd.wait()
+            block_np = np.squeeze(block)
+            chunks.append(block_np)
+            if np.max(np.abs(block_np)) >= threshold:
+                heard_speech = True
+                silent_time = 0.0
+            else:
+                if heard_speech:
+                    silent_time += block_sec
+                    if silent_time >= silence_limit:
+                        break
+        if not heard_speech:
+            return None
+        return np.concatenate(chunks)
+
     def _record_and_transcribe(self):
         try:
-            fs = 16000
-            seconds = 5
-            audio = sd.rec(int(seconds * fs), samplerate=fs, channels=1, dtype="float32")
-            sd.wait()
-            audio_np = np.squeeze(audio)
+            self.root.after(0, lambda: self.voice_btn.config(text="🔴 Говорите..."))
+            audio_np = self._record_until_silence(max_seconds=20, silence_limit=1.5)
+            if audio_np is None:
+                self.root.after(0, lambda: self.append_text("[Тишина — речь не услышана]\n\n", "system"))
+                return
             if self.whisper_model is None:
                 self.root.after(0, lambda: self.voice_btn.config(text="⏳ Загрузка Whisper..."))
                 self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
@@ -474,12 +500,10 @@ class LocalAIApp:
                 time.sleep(0.5)
                 continue
             try:
-                audio = sd.rec(int(4 * fs), samplerate=fs, channels=1, dtype="float32")
-                sd.wait()
+                audio_np = self._record_until_silence(max_seconds=15, silence_limit=1.2, threshold=0.008)
                 if not self.wake_enabled.get():
                     break
-                audio_np = np.squeeze(audio)
-                if np.max(np.abs(audio_np)) < 0.005:
+                if audio_np is None:
                     continue
                 segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True)
                 text = " ".join(seg.text.strip() for seg in segments).strip()
