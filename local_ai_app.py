@@ -424,7 +424,7 @@ class LocalAIApp:
         self.voice_btn.config(text="🔴 Слушаю (5с)...", bg="#f38ba8")
         threading.Thread(target=self._record_and_transcribe, daemon=True).start()
 
-    def _record_until_silence(self, max_seconds=20, silence_limit=1.5, threshold=0.01):
+    def _record_until_silence(self, max_seconds=25, silence_limit=2.5, threshold=0.005):
         fs = 16000
         block_sec = 0.5
         block_samples = int(fs * block_sec)
@@ -453,7 +453,7 @@ class LocalAIApp:
     def _record_and_transcribe(self):
         try:
             self.root.after(0, lambda: self.voice_btn.config(text="🔴 Говорите..."))
-            audio_np = self._record_until_silence(max_seconds=20, silence_limit=1.5)
+            audio_np = self._record_until_silence(max_seconds=25, silence_limit=2.5, threshold=0.005)
             if audio_np is None:
                 self.root.after(0, lambda: self.append_text("[Тишина — речь не услышана]\n\n", "system"))
                 return
@@ -500,7 +500,7 @@ class LocalAIApp:
                 time.sleep(0.5)
                 continue
             try:
-                audio_np = self._record_until_silence(max_seconds=15, silence_limit=1.2, threshold=0.008)
+                audio_np = self._record_until_silence(max_seconds=20, silence_limit=2.5, threshold=0.005)
                 if not self.wake_enabled.get():
                     break
                 if audio_np is None:
