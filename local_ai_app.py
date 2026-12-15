@@ -21,8 +21,7 @@ except Exception:
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
-MODELS = ["qwen2.5:3b", "qwen2.5:7b"]
-DEFAULT_MODEL = MODELS[0]
+DEFAULT_MODEL = "qwen2.5:7b"
 
 SYSTEM_PROMPT = (
     "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows (как Сири или Джарвис). Отвечай кратко и по делу на русском языке. "
@@ -92,7 +91,7 @@ class LocalAIApp:
         self.is_recording = False
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
-        self.wake_enabled = tk.BooleanVar(value=False)
+        self.wake_enabled = tk.BooleanVar(value=True)
 
         # Top bar
         top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
@@ -106,17 +105,6 @@ class LocalAIApp:
             font=("Segoe UI", 10, "bold"),
         )
         self.status_label.pack(side=tk.LEFT)
-
-        self.model_var = tk.StringVar(value=DEFAULT_MODEL)
-        model_menu = ttk.Combobox(
-            top_frame,
-            textvariable=self.model_var,
-            values=MODELS,
-            state="readonly",
-            width=13,
-            font=("Segoe UI", 9),
-        )
-        model_menu.pack(side=tk.LEFT, padx=(12, 0))
 
         clear_btn = tk.Button(
             top_frame,
@@ -251,6 +239,8 @@ class LocalAIApp:
         self.chat_box.tag_config("system", foreground="#f38ba8", font=("Segoe UI", 10, "italic"))
 
         threading.Thread(target=self.init_backend, daemon=True).start()
+        if VOICE_AVAILABLE and self.wake_enabled.get():
+            threading.Thread(target=self._wake_loop, daemon=True).start()
 
     def init_backend(self):
         ok = ensure_ollama_running()
@@ -333,11 +323,11 @@ class LocalAIApp:
     def query_ollama(self):
         self.root.after(0, lambda: self.append_text("ИИ: ", "ai"))
         payload = json.dumps({
-            "model": self.model_var.get(),
+            "model": DEFAULT_MODEL,
             "messages": self.messages,
             "stream": True,
-            "keep_alive": "30m",
-            "options": {"num_ctx": 2048},
+            "keep_alive": "60m",
+            "options": {"num_ctx": 1536},
         }).encode("utf-8")
 
         req = urllib.request.Request(
@@ -443,8 +433,8 @@ class LocalAIApp:
             audio_np = np.squeeze(audio)
             if self.whisper_model is None:
                 self.root.after(0, lambda: self.voice_btn.config(text="⏳ Загрузка Whisper..."))
-                self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
-            segments, _ = self.whisper_model.transcribe(audio_np, language="ru")
+                self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+            segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True)
             text = " ".join(seg.text.strip() for seg in segments).strip()
             if text:
                 self.root.after(0, lambda t=text: self._send_voice_text(t))
@@ -470,9 +460,9 @@ class LocalAIApp:
     def _wake_loop(self):
         fs = 16000
         if self.whisper_model is None:
-            self.root.after(0, lambda: self.append_text("[Загружаю точную голосовую модель Whisper small (~460 МБ, один раз)...]\n\n", "system"))
+            self.root.after(0, lambda: self.append_text("[Загружаю быструю голосовую модель Whisper...]\n\n", "system"))
             try:
-                self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
+                self.whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
                 self.root.after(0, lambda: self.append_text("[Голосовая модель готова! Алекс слушает...]\n\n", "system"))
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка загрузки Whisper: {e}]\n\n", "system"))
@@ -489,9 +479,9 @@ class LocalAIApp:
                 if not self.wake_enabled.get():
                     break
                 audio_np = np.squeeze(audio)
-                if np.max(np.abs(audio_np)) < 0.008:
+                if np.max(np.abs(audio_np)) < 0.005:
                     continue
-                segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1)
+                segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True)
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
                 if any(w in lower for w in ("алекс", "alex", "олекс", "аликс")):
