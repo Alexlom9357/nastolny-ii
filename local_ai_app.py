@@ -5,7 +5,7 @@ import subprocess
 import threading
 import time
 import tkinter as tk
-from tkinter import scrolledtext, ttk
+from tkinter import filedialog, scrolledtext, ttk
 import urllib.error
 import urllib.request
 import webbrowser
@@ -22,6 +22,7 @@ except Exception:
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "qwen2.5:7b"
+HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 
 SYSTEM_PROMPT = (
     "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows (как Сири или Джарвис). Отвечай кратко и по делу на русском языке. "
@@ -138,6 +139,22 @@ class LocalAIApp:
         )
         photo_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
+        file_btn = tk.Button(
+            top_frame,
+            text="📎 Файл",
+            command=self.attach_file,
+            bg="#313244",
+            fg="#cdd6f4",
+            activebackground="#45475a",
+            activeforeground="#cdd6f4",
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        file_btn.pack(side=tk.RIGHT, padx=(0, 8))
+
         tts_check = tk.Checkbutton(
             top_frame,
             text="🔊 Озвучка",
@@ -238,6 +255,7 @@ class LocalAIApp:
         self.chat_box.tag_config("ai", foreground="#a6e3a1", font=("Segoe UI", 11, "bold"))
         self.chat_box.tag_config("system", foreground="#f38ba8", font=("Segoe UI", 10, "italic"))
 
+        self.load_history()
         threading.Thread(target=self.init_backend, daemon=True).start()
         if VOICE_AVAILABLE and self.wake_enabled.get():
             threading.Thread(target=self._wake_loop, daemon=True).start()
@@ -290,10 +308,57 @@ class LocalAIApp:
 
         threading.Thread(target=_launch, daemon=True).start()
 
+    def load_history(self):
+        if not os.path.isfile(HISTORY_FILE):
+            return
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, list) and saved:
+                self.messages = saved
+                for msg in saved:
+                    role = msg.get("role")
+                    content = msg.get("content", "")
+                    if role == "user":
+                        self.append_text("Вы: ", "user")
+                        self.append_text(content + "\n\n")
+                    elif role == "assistant":
+                        self.append_text("ИИ: ", "ai")
+                        self.append_text(content + "\n\n")
+        except Exception:
+            pass
+
+    def save_history(self):
+        try:
+            with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.messages[-40:], f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def attach_file(self):
+        if self.is_generating:
+            return
+        path = filedialog.askopenfilename(
+            title="Выберите файл для Алекса",
+            filetypes=[("Текстовые файлы", "*.txt *.py *.md *.json *.csv *.log"), ("Все файлы", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read(12000)
+            name = os.path.basename(path)
+            self.append_text(f"[Загружен файл: {name}]\n\n", "system")
+            self.messages.append({"role": "user", "content": f"Содержимое файла '{name}':\n```\n{content}\n```\nПроанализируй или запомни этот файл для моих следующих вопросов."})
+            self.save_history()
+        except Exception as exc:
+            self.append_text(f"[Ошибка чтения файла: {exc}]\n\n", "system")
+
     def clear_chat(self):
         if self.is_generating:
             return
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.save_history()
         self.chat_box.config(state=tk.NORMAL)
         self.chat_box.delete("1.0", tk.END)
         self.chat_box.config(state=tk.DISABLED)
@@ -352,6 +417,7 @@ class LocalAIApp:
                         break
             reply_text = "".join(full_reply)
             self.messages.append({"role": "assistant", "content": reply_text})
+            self.save_history()
             self.root.after(0, lambda: self.append_text("\n\n"))
             self.execute_agent_actions(reply_text)
             if self.tts_enabled.get() and VOICE_AVAILABLE:
