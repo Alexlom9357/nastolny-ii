@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import os
 import queue
@@ -25,6 +27,7 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "gemma3:4b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+MEMORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.json")
 
 VOICES = {
     "Женский (Светлана)": "ru-RU-SvetlanaNeural",
@@ -48,6 +51,9 @@ SYSTEM_PROMPT = (
     "2. Открыть любую установленную программу или игру по названию: [OPEN: название_программы]\n"
     "Примеры: [OPEN: Steam], [OPEN: TikTok Live Studio], [OPEN: Telegram], [OPEN: Discord], [OPEN: Chrome]\n"
     "3. Открыть сайт, поиск YouTube/Google или системную команду PowerShell: [CMD: команда PowerShell]\n"
+    "4. Посмотреть на экран пользователя (сделать скриншот): [SCREENSHOT]\n"
+    "5. Поставить таймер/напоминание: [TIMER: минуты | текст напоминания]\n"
+    "6. Запомнить важный факт о пользователе навсегда: [REMEMBER: факт]\n"
     "Примеры:\n"
     "- Открыть YouTube поиск: [CMD: start \"https://www.youtube.com/results?search_query=игры\"]\n"
     "- Открыть Google поиск: [CMD: start \"https://www.google.com/search?q=рецепт\"]\n"
@@ -374,6 +380,26 @@ class LocalAIApp:
 
         threading.Thread(target=_launch, daemon=True).start()
 
+    def load_memory(self):
+        if not os.path.isfile(MEMORY_FILE):
+            return []
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def add_memory(self, fact: str):
+        mem = self.load_memory()
+        if fact not in mem:
+            mem.append(fact)
+            try:
+                with open(MEMORY_FILE, "w", encoding="utf-8") as f:
+                    json.dump(mem[-30:], f, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+
     def load_settings(self):
         defaults = {"name": "Алекса", "voice": "Женский (Светлана)", "extra_prompt": ""}
         if not os.path.isfile(SETTINGS_FILE):
@@ -515,6 +541,9 @@ class LocalAIApp:
             extra = self.settings.get("extra_prompt", "").strip()
             if extra:
                 custom_prompt += " " + extra
+            mem = self.load_memory()
+            if mem:
+                custom_prompt += " Память о пользователе: " + "; ".join(mem) + "."
             msgs[0] = {"role": "system", "content": custom_prompt + " " + mood_cfg["prompt"]}
         payload = json.dumps({
             "model": DEFAULT_MODEL,
@@ -649,6 +678,43 @@ class LocalAIApp:
                 self.root.after(0, lambda: threading.Thread(target=self.query_ollama, daemon=True).start())
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка поиска: {e}]\n\n", "system"))
+
+        for fact in re.findall(r"\[REMEMBER:\s*(.+?)\]", text):
+            fact = fact.strip()
+            self.add_memory(fact)
+            self.root.after(0, lambda f=fact: self.append_text(f"[Запомнила: {f}]\n\n", "system"))
+
+        for mins_str, note in re.findall(r"\[TIMER:\s*([\d.]+)\s*\|\s*(.+?)\]", text):
+            try:
+                mins = float(mins_str)
+                note = note.strip()
+                self.root.after(0, lambda m=mins, n=note: self.append_text(f"[Таймер на {m} мин: {n}]\n\n", "system"))
+                def _timer_fn(sec=mins * 60, msg=note):
+                    time.sleep(sec)
+                    self.root.after(0, lambda: self.append_text(f"\n⏰ Напоминание: {msg}\n\n", "system"))
+                    if self.tts_enabled.get() and VOICE_AVAILABLE:
+                        self.tts_queue.put(f"Напоминание: {msg}")
+                threading.Thread(target=_timer_fn, daemon=True).start()
+            except Exception:
+                pass
+
+        if "[SCREENSHOT]" in text:
+            try:
+                import pyautogui
+                img = pyautogui.screenshot()
+                img.thumbnail((1024, 1024))
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=80)
+                b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+                self.root.after(0, lambda: self.append_text("[Смотрю на экран...]\n", "system"))
+                self.messages.append({
+                    "role": "user",
+                    "content": "Вот скриншот моего экрана. Кратко опиши, что на нём, или ответь на мой предыдущий вопрос.",
+                    "images": [b64],
+                })
+                self.root.after(0, lambda: threading.Thread(target=self.query_ollama, daemon=True).start())
+            except Exception as exc:
+                self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка скриншота: {e}]\n\n", "system"))
 
     def _tts_worker(self):
         while True:
