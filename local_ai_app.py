@@ -24,6 +24,12 @@ except Exception:
 OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "gemma3:4b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+
+VOICES = {
+    "Женский (Светлана)": "ru-RU-SvetlanaNeural",
+    "Мужской (Дмитрий)": "ru-RU-DmitryNeural",
+}
 
 MOODS = {
     "Дружелюбная": {"prompt": "Ты в тёплом, дружелюбном настроении.", "rate": "+8%", "pitch": "+0Hz"},
@@ -105,6 +111,8 @@ class LocalAIApp:
         self.is_recording = False
         self.is_speaking = False
         self.tts_queue = queue.Queue()
+        self.settings = self.load_settings()
+        self.root.title(f"{self.settings['name']} — Настольный ИИ")
         threading.Thread(target=self._tts_worker, daemon=True).start()
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
@@ -182,6 +190,22 @@ class LocalAIApp:
             cursor="hand2",
         )
         file_btn.pack(side=tk.RIGHT, padx=(0, 8))
+
+        settings_btn = tk.Button(
+            top_frame,
+            text="⚙ Настройки",
+            command=self.open_settings,
+            bg="#313244",
+            fg="#cdd6f4",
+            activebackground="#45475a",
+            activeforeground="#cdd6f4",
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        settings_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
         tts_check = tk.Checkbutton(
             top_frame,
@@ -350,6 +374,61 @@ class LocalAIApp:
 
         threading.Thread(target=_launch, daemon=True).start()
 
+    def load_settings(self):
+        defaults = {"name": "Алекса", "voice": "Женский (Светлана)", "extra_prompt": ""}
+        if not os.path.isfile(SETTINGS_FILE):
+            return defaults
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            defaults.update(data)
+        except Exception:
+            pass
+        return defaults
+
+    def save_settings(self):
+        try:
+            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.settings, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def open_settings(self):
+        win = tk.Toplevel(self.root)
+        win.title("Настройки ИИ")
+        win.geometry("420x280")
+        win.configure(bg="#1e1e2e")
+        win.resizable(False, False)
+
+        tk.Label(win, text="Имя ИИ:", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(14, 2))
+        name_entry = tk.Entry(win, bg="#313244", fg="#cdd6f4", insertbackground="#cdd6f4", relief=tk.FLAT, font=("Segoe UI", 10))
+        name_entry.insert(0, self.settings.get("name", "Алекса"))
+        name_entry.pack(fill=tk.X, padx=16, ipady=4)
+
+        tk.Label(win, text="Голос:", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(12, 2))
+        voice_var = tk.StringVar(value=self.settings.get("voice", "Женский (Светлана)"))
+        voice_box = ttk.Combobox(win, textvariable=voice_var, values=list(VOICES.keys()), state="readonly", font=("Segoe UI", 10))
+        voice_box.pack(fill=tk.X, padx=16)
+
+        tk.Label(win, text="Дополнительный характер / инструкции:", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(12, 2))
+        extra_entry = tk.Entry(win, bg="#313244", fg="#cdd6f4", insertbackground="#cdd6f4", relief=tk.FLAT, font=("Segoe UI", 10))
+        extra_entry.insert(0, self.settings.get("extra_prompt", ""))
+        extra_entry.pack(fill=tk.X, padx=16, ipady=4)
+
+        def _save():
+            new_name = name_entry.get().strip() or "Алекса"
+            self.settings["name"] = new_name
+            self.settings["voice"] = voice_var.get()
+            self.settings["extra_prompt"] = extra_entry.get().strip()
+            self.save_settings()
+            self.root.title(f"{new_name} — Настольный ИИ")
+            win.destroy()
+
+        tk.Button(
+            win, text="Сохранить", command=_save, bg="#a6e3a1", fg="#11111b",
+            relief=tk.FLAT, padx=16, pady=6, font=("Segoe UI", 10, "bold"), cursor="hand2"
+        ).pack(pady=18)
+
     def load_history(self):
         if not os.path.isfile(HISTORY_FILE):
             return
@@ -432,7 +511,11 @@ class LocalAIApp:
         mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
         msgs = list(self.messages)
         if msgs and msgs[0].get("role") == "system":
-            msgs[0] = {"role": "system", "content": SYSTEM_PROMPT + " " + mood_cfg["prompt"]}
+            custom_prompt = SYSTEM_PROMPT.replace("Алекса", self.settings["name"])
+            extra = self.settings.get("extra_prompt", "").strip()
+            if extra:
+                custom_prompt += " " + extra
+            msgs[0] = {"role": "system", "content": custom_prompt + " " + mood_cfg["prompt"]}
         payload = json.dumps({
             "model": DEFAULT_MODEL,
             "messages": msgs,
@@ -593,11 +676,12 @@ class LocalAIApp:
                 tmp_mp3 = tf.name
 
             mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
+            voice_id = VOICES.get(self.settings.get("voice", "Женский (Светлана)"), "ru-RU-SvetlanaNeural")
 
             async def _gen():
                 comm = edge_tts.Communicate(
                     clean,
-                    "ru-RU-SvetlanaNeural",
+                    voice_id,
                     rate=mood_cfg["rate"],
                     pitch=mood_cfg["pitch"],
                 )
@@ -632,6 +716,8 @@ class LocalAIApp:
         finally:
             self.is_speaking = False
         self.tts_queue = queue.Queue()
+        self.settings = self.load_settings()
+        self.root.title(f"{self.settings['name']} — Настольный ИИ")
         threading.Thread(target=self._tts_worker, daemon=True).start()
 
     def toggle_voice_input(self):
@@ -727,11 +813,12 @@ class LocalAIApp:
                 segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True, initial_prompt="Алекса, привет, открой")
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
+                name_low = self.settings["name"].lower()
                 if self.no_wake_word.get():
                     if text:
                         self.root.after(0, lambda c=text: self._send_voice_text(c))
-                elif any(w in lower for w in ("алекса", "alexa", "алекс", "alex")):
-                    cmd = re.sub(r"(?i)^.*?(алекса|alexa|алекс|alex)[,:\s]*", "", text).strip()
+                elif name_low in lower or any(w in lower for w in ("алекса", "alexa", "алекс", "alex")):
+                    cmd = re.sub(rf"(?i)^.*?({re.escape(name_low)}|алекса|alexa|алекс|alex)[,:\s]*", "", text).strip()
                     if cmd:
                         self.root.after(0, lambda c=cmd: self._send_voice_text(c))
                     else:
