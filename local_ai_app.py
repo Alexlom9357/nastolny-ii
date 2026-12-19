@@ -490,25 +490,24 @@ class LocalAIApp:
         self.voice_btn.config(text="🔴 Слушаю (5с)...", bg="#f38ba8")
         threading.Thread(target=self._record_and_transcribe, daemon=True).start()
 
-    def _record_until_silence(self, max_seconds=25, silence_limit=2.5, threshold=0.005):
+    def _record_until_silence(self, max_seconds=25, silence_limit=2.0, threshold=0.008):
         fs = 16000
-        block_sec = 0.5
+        block_sec = 0.25
         block_samples = int(fs * block_sec)
         chunks = []
         silent_time = 0.0
         heard_speech = False
         max_blocks = int(max_seconds / block_sec)
 
-        for _ in range(max_blocks):
-            block = sd.rec(block_samples, samplerate=fs, channels=1, dtype="float32")
-            sd.wait()
-            block_np = np.squeeze(block)
-            chunks.append(block_np)
-            if np.max(np.abs(block_np)) >= threshold:
-                heard_speech = True
-                silent_time = 0.0
-            else:
-                if heard_speech:
+        with sd.InputStream(samplerate=fs, channels=1, dtype="float32", blocksize=block_samples) as stream:
+            for _ in range(max_blocks):
+                data, _ = stream.read(block_samples)
+                block_np = np.squeeze(data).copy()
+                chunks.append(block_np)
+                if np.max(np.abs(block_np)) >= threshold:
+                    heard_speech = True
+                    silent_time = 0.0
+                elif heard_speech:
                     silent_time += block_sec
                     if silent_time >= silence_limit:
                         break
