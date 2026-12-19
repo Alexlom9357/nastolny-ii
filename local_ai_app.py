@@ -92,6 +92,7 @@ class LocalAIApp:
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.is_generating = False
         self.is_recording = False
+        self.is_speaking = False
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
         self.wake_enabled = tk.BooleanVar(value=True)
@@ -466,8 +467,20 @@ class LocalAIApp:
                 if found:
                     break
             if found:
-                os.startfile(found)
-                self.root.after(0, lambda f=found: self.append_text(f"[Запущено: {os.path.basename(f)}]\n\n", "system"))
+                exe_name = os.path.splitext(os.path.basename(found))[0].lower()
+                try:
+                    import psutil
+                    already_running = any(
+                        exe_name in (p.info.get("name") or "").lower()
+                        for p in psutil.process_iter(["name"])
+                    )
+                except Exception:
+                    already_running = False
+                if already_running:
+                    self.root.after(0, lambda f=found: self.append_text(f"[Уже запущено: {os.path.basename(f)}]\n\n", "system"))
+                else:
+                    os.startfile(found)
+                    self.root.after(0, lambda f=found: self.append_text(f"[Запущено: {os.path.basename(f)}]\n\n", "system"))
             else:
                 self.root.after(0, lambda a=app_name: self.append_text(f"[Программа '{a}' не найдена в Пуск/Рабочий стол]\n\n", "system"))
 
@@ -512,9 +525,11 @@ class LocalAIApp:
 
     def speak_text(self, text: str):
         clean = re.sub(r"\[CMD:.*?\]", "", text)
+        clean = re.sub(r"\[OPEN:.*?\]", "", clean)
         clean = re.sub(r"\[WRITE_FILE:.*?\[/WRITE_FILE\]", "", clean, flags=re.DOTALL).strip()
         if not clean:
             return
+        self.is_speaking = True
         try:
             engine = pyttsx3.init()
             engine.setProperty("rate", 175)
@@ -522,6 +537,8 @@ class LocalAIApp:
             engine.runAndWait()
         except Exception:
             pass
+        finally:
+            self.is_speaking = False
 
     def toggle_voice_input(self):
         if not VOICE_AVAILABLE:
@@ -604,7 +621,7 @@ class LocalAIApp:
                 return
 
         while self.wake_enabled.get():
-            if self.is_recording or self.is_generating:
+            if self.is_recording or self.is_generating or self.is_speaking:
                 time.sleep(0.5)
                 continue
             try:
