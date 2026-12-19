@@ -31,8 +31,8 @@ MEMORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.j
 KNOWLEDGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge.json")
 
 VOICES = {
-    "Женский (Светлана)": "ru-RU-SvetlanaNeural",
-    "Мужской (Дмитрий)": "ru-RU-DmitryNeural",
+    "Женский (Ксения)": "xenia",
+    "Мужской (Айдар)": "aidar",
 }
 
 MOODS = {
@@ -121,6 +121,7 @@ class LocalAIApp:
         self.is_recording = False
         self.is_speaking = False
         self.tts_queue = queue.Queue()
+        self.silero_model = None
         self.settings = self.load_settings()
         self.root.title(f"{self.settings['name']} — Настольный ИИ")
         threading.Thread(target=self._tts_worker, daemon=True).start()
@@ -811,6 +812,7 @@ class LocalAIApp:
         finally:
             self.is_speaking = False
         self.tts_queue = queue.Queue()
+        self.silero_model = None
         self.settings = self.load_settings()
         self.root.title(f"{self.settings['name']} — Настольный ИИ")
         threading.Thread(target=self._tts_worker, daemon=True).start()
