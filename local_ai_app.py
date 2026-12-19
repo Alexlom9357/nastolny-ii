@@ -573,6 +573,11 @@ class LocalAIApp:
         self.save_history()
 
         low = prompt.lower()
+        if "ручное управление" in low:
+            self.wake_enabled.set(False)
+            self.execute_agent_actions("[FINGER_MOUSE_OFF]")
+            self.append_text("[Режим: Ручное управление (голос и жесты отключены)]\n\n", "system")
+            return
         if any(k in low for k in ("выключи управление голосом", "отключи управление голосом", "выключи голос", "отключи голос")):
             self.wake_enabled.set(False)
             self.append_text("[Голосовое управление выключено]\n\n", "system")
