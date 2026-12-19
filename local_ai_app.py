@@ -64,6 +64,7 @@ SYSTEM_PROMPT = (
     "7. Напечатать текст на клавиатуре в активном окне: [TYPE: текст]\n"
     "8. Управление без рук (скролл, клик, клавиши): используй [CMD: python -c \"import pyautogui; ...\"]\n"
     "Примеры: pyautogui.scroll(-500), pyautogui.scroll(500), pyautogui.press('enter'), pyautogui.hotkey('alt','tab'), pyautogui.click()\n"
+    "9. Следить за пальцем через вебкамеру и двигать мышку: [FINGER_MOUSE_ON] и [FINGER_MOUSE_OFF]\n"
     "Примеры:\n"
     "- Открыть YouTube поиск: [CMD: start \"https://www.youtube.com/results?search_query=игры\"]\n"
     "- Открыть Google поиск: [CMD: start \"https://www.google.com/search?q=рецепт\"]\n"
@@ -126,6 +127,7 @@ class LocalAIApp:
         self.is_generating = False
         self.is_recording = False
         self.is_speaking = False
+        self.finger_tracking = False
         self.tts_queue = queue.Queue()
         self.silero_model = None
         self.settings = self.load_settings()
@@ -744,6 +746,16 @@ class LocalAIApp:
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка ввода: {e}]\n\n", "system"))
 
+        if "[FINGER_MOUSE_ON]" in text:
+            if not self.finger_tracking:
+                self.finger_tracking = True
+                self.root.after(0, lambda: self.append_text("[Слежение за пальцем включено]\n\n", "system"))
+                threading.Thread(target=self._finger_mouse_loop, daemon=True).start()
+
+        if "[FINGER_MOUSE_OFF]" in text:
+            self.finger_tracking = False
+            self.root.after(0, lambda: self.append_text("[Слежение за пальцем выключено]\n\n", "system"))
+
         if "[SCREENSHOT]" in text:
             try:
                 import pyautogui
@@ -761,6 +773,29 @@ class LocalAIApp:
                 self.root.after(0, lambda: threading.Thread(target=self.query_ollama, daemon=True).start())
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка скриншота: {e}]\n\n", "system"))
+
+    def _finger_mouse_loop(self):
+        try:
+            import cv2
+            import mediapipe as mp
+            import pyautogui
+            pyautogui.FAILSAFE = False
+            sw, sh = pyautogui.size()
+            cap = cv2.VideoCapture(0)
+            hands = mp.solutions.hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
+            while self.finger_tracking and cap.isOpened():
+                ok, frame = cap.read()
+                if not ok:
+                    continue
+                frame = cv2.flip(frame, 1)
+                res = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                if res.multi_hand_landmarks:
+                    lm = res.multi_hand_landmarks[0].landmark[8]  # Index finger tip
+                    pyautogui.moveTo(int(lm.x * sw), int(lm.y * sh), _pause=False)
+            cap.release()
+        except Exception as exc:
+            self.finger_tracking = False
+            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка камеры/жестов: {e}]\n\n", "system"))
 
     def _tts_worker(self):
         while True:
@@ -798,6 +833,7 @@ class LocalAIApp:
             self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса: {e}]\n", "system"))
         finally:
             self.is_speaking = False
+        self.finger_tracking = False
         self.tts_queue = queue.Queue()
         self.silero_model = None
         self.settings = self.load_settings()
