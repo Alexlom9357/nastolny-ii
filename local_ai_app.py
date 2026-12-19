@@ -573,10 +573,23 @@ class LocalAIApp:
         self.save_history()
 
         low = prompt.lower()
+        if any(k in low for k in ("выключи управление голосом", "отключи управление голосом", "выключи голос", "отключи голос")):
+            self.wake_enabled.set(False)
+            self.append_text("[Голосовое управление выключено]\n\n", "system")
+            return
+        if any(k in low for k in ("полное управление голосом", "включи управление голосом", "управление голосом")):
+            self.execute_agent_actions("[FINGER_MOUSE_OFF]")
+            self.no_wake_word.set(True)
+            if not self.wake_enabled.get():
+                self.wake_enabled.set(True)
+                self.toggle_wake_word()
+            self.append_text("[Режим: Полное управление голосом]\n\n", "system")
+            return
         if any(k in low for k in ("выключи жесты", "отключи жесты", "отключить управление жестами", "выключить управление жестами", "хватит следить", "останови жесты")):
             self.execute_agent_actions("[FINGER_MOUSE_OFF]")
             return
         if any(k in low for k in ("управление жестами", "включи жесты", "следи за пальцем", "следи за рукой")):
+            self.wake_enabled.set(False)
             self.execute_agent_actions("[FINGER_MOUSE_ON]")
             return
         if "открой браузер" in low:
