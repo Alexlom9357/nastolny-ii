@@ -567,24 +567,31 @@ class LocalAIApp:
             import av
             import edge_tts
 
-            tmp_mp3 = os.path.join(tempfile.gettempdir(), "alex_tts.mp3")
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+                tmp_mp3 = tf.name
 
             async def _gen():
                 comm = edge_tts.Communicate(clean, "ru-RU-SvetlanaNeural", rate="+8%")
                 await comm.save(tmp_mp3)
 
             asyncio.run(_gen())
-            with av.open(tmp_mp3) as container:
-                stream = container.streams.audio[0]
-                resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
-                frames = []
-                for frame in container.decode(stream):
-                    for rf in resampler.resample(frame):
-                        frames.append(rf.to_ndarray().flatten())
-            if frames:
-                audio = np.concatenate(frames)
-                sd.play(audio, samplerate=24000)
-                sd.wait()
+            try:
+                with av.open(tmp_mp3) as container:
+                    stream = container.streams.audio[0]
+                    resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
+                    frames = []
+                    for frame in container.decode(stream):
+                        for rf in resampler.resample(frame):
+                            frames.append(rf.to_ndarray().flatten())
+                if frames:
+                    audio = np.concatenate(frames)
+                    sd.play(audio, samplerate=24000)
+                    sd.wait()
+            finally:
+                try:
+                    os.remove(tmp_mp3)
+                except Exception:
+                    pass
         except Exception:
             try:
                 engine = pyttsx3.init()
