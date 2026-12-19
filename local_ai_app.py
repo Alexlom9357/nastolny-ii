@@ -25,7 +25,7 @@ DEFAULT_MODEL = "qwen2.5:7b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 
 SYSTEM_PROMPT = (
-    "Тебя зовут Алекс. Ты — умный, дружелюбный и эрудированный голосовой ИИ-собеседник и помощник для Windows. "
+    "Тебя зовут Алекса. Ты — умная, дружелюбная и эрудированная голосовая ИИ-собеседница и помощница для Windows. "
     "Ты отлично разбираешься в науке, философии, технологиях, психологии, истории и повседневной жизни. "
     "Умеешь интересно рассуждать, поддерживать диалог и делиться мыслями. "
     "Отвечай ТОЛЬКО на русском языке (никогда не используй китайские иероглифы). "
@@ -88,7 +88,7 @@ def ensure_ollama_running():
 class LocalAIApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Алекс — Настольный ИИ")
+        self.root.title("Алекса — Настольный ИИ")
         self.root.geometry("760x600")
         self.root.configure(bg="#1e1e2e")
 
@@ -178,7 +178,7 @@ class LocalAIApp:
 
         wake_check = tk.Checkbutton(
             top_frame,
-            text="👂 Ждать 'Алекс'",
+            text="👂 Ждать 'Алекса'",
             variable=self.wake_enabled,
             command=self.toggle_wake_word,
             bg="#181825",
@@ -193,7 +193,7 @@ class LocalAIApp:
 
         no_wake_check = tk.Checkbutton(
             top_frame,
-            text="💬 Без 'Алекс'",
+            text="💬 Без 'Алекса'",
             variable=self.no_wake_word,
             bg="#181825",
             fg="#cdd6f4",
@@ -550,7 +550,7 @@ class LocalAIApp:
             tmp_mp3 = os.path.join(tempfile.gettempdir(), "alex_tts.mp3")
 
             async def _gen():
-                comm = edge_tts.Communicate(clean, "ru-RU-DmitryNeural")
+                comm = edge_tts.Communicate(clean, "ru-RU-SvetlanaNeural")
                 await comm.save(tmp_mp3)
 
             asyncio.run(_gen())
@@ -672,8 +672,8 @@ class LocalAIApp:
                 if self.no_wake_word.get():
                     if text:
                         self.root.after(0, lambda c=text: self._send_voice_text(c))
-                elif any(w in lower for w in ("алекс", "alex", "олекс", "аликс")):
-                    cmd = re.sub(r"(?i)^.*?(алекс|alex|олекс|аликс)[,:\s]*", "", text).strip()
+                elif any(w in lower for w in ("алекса", "alexa", "алекс", "alex")):
+                    cmd = re.sub(r"(?i)^.*?(алекса|alexa|алекс|alex)[,:\s]*", "", text).strip()
                     if cmd:
                         self.root.after(0, lambda c=cmd: self._send_voice_text(c))
                     else:
