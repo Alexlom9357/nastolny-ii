@@ -550,7 +550,7 @@ class LocalAIApp:
             tmp_mp3 = os.path.join(tempfile.gettempdir(), "alex_tts.mp3")
 
             async def _gen():
-                comm = edge_tts.Communicate(clean, "ru-RU-SvetlanaNeural")
+                comm = edge_tts.Communicate(clean, "ru-RU-SvetlanaNeural", rate="+8%")
                 await comm.save(tmp_mp3)
 
             asyncio.run(_gen())
