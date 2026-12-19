@@ -28,6 +28,7 @@ DEFAULT_MODEL = "gemma3:4b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
 MEMORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.json")
+KNOWLEDGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge.json")
 
 VOICES = {
     "Женский (Светлана)": "ru-RU-SvetlanaNeural",
@@ -400,6 +401,25 @@ class LocalAIApp:
             except Exception:
                 pass
 
+    def load_knowledge(self):
+        if not os.path.isfile(KNOWLEDGE_FILE):
+            return []
+        try:
+            with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def add_knowledge(self, name: str, content: str):
+        kb = self.load_knowledge()
+        kb.append({"name": name, "content": content[:4000]})
+        try:
+            with open(KNOWLEDGE_FILE, "w", encoding="utf-8") as f:
+                json.dump(kb[-10:], f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
     def load_settings(self):
         defaults = {"name": "Алекса", "voice": "Женский (Светлана)", "extra_prompt": ""}
         if not os.path.isfile(SETTINGS_FILE):
@@ -495,8 +515,9 @@ class LocalAIApp:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read(12000)
             name = os.path.basename(path)
-            self.append_text(f"[Загружен файл: {name}]\n\n", "system")
-            self.messages.append({"role": "user", "content": f"Содержимое файла '{name}':\n```\n{content}\n```\nПроанализируй или запомни этот файл для моих следующих вопросов."})
+            self.add_knowledge(name, content)
+            self.append_text(f"[Обучилась по файлу: {name} (сохранено в базу знаний)]\n\n", "system")
+            self.messages.append({"role": "user", "content": f"Содержимое файла '{name}':\n```\n{content}\n```\nИзучи и запомни этот файл для моих следующих вопросов."})
             self.save_history()
         except Exception as exc:
             self.append_text(f"[Ошибка чтения файла: {exc}]\n\n", "system")
@@ -544,6 +565,10 @@ class LocalAIApp:
             mem = self.load_memory()
             if mem:
                 custom_prompt += " Память о пользователе: " + "; ".join(mem) + "."
+            kb = self.load_knowledge()
+            if kb:
+                kb_text = "\n".join(f"[{k['name']}]: {k['content']}" for k in kb[-3:])
+                custom_prompt += f"\nБаза знаний из файлов:\n{kb_text}"
             msgs[0] = {"role": "system", "content": custom_prompt + " " + mood_cfg["prompt"]}
         payload = json.dumps({
             "model": DEFAULT_MODEL,
@@ -745,12 +770,7 @@ class LocalAIApp:
             voice_id = VOICES.get(self.settings.get("voice", "Женский (Светлана)"), "ru-RU-SvetlanaNeural")
 
             async def _gen():
-                comm = edge_tts.Communicate(
-                    clean,
-                    voice_id,
-                    rate=mood_cfg["rate"],
-                    pitch=mood_cfg["pitch"],
-                )
+                comm = edge_tts.Communicate(clean, voice_id, rate=mood_cfg["rate"])
                 await comm.save(tmp_mp3)
 
             asyncio.run(_gen())
