@@ -823,11 +823,12 @@ class LocalAIApp:
                 if res.hand_landmarks:
                     lm = res.hand_landmarks[0]
                     tx, ty = lm[8].x * sw, lm[8].y * sh
-                    smooth_x = smooth_x * 0.65 + tx * 0.35
-                    smooth_y = smooth_y * 0.65 + ty * 0.35
-                    pyautogui.moveTo(int(smooth_x), int(smooth_y), _pause=False)
+                    if math.hypot(tx - smooth_x, ty - smooth_y) > 4:
+                        smooth_x = smooth_x * 0.82 + tx * 0.18
+                        smooth_y = smooth_y * 0.82 + ty * 0.18
+                        pyautogui.moveTo(int(smooth_x), int(smooth_y), _pause=False)
 
-                    pinch_drag = math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.045
+                    pinch_drag = math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.032
                     if pinch_drag and not dragging:
                         pyautogui.mouseDown(_pause=False)
                         dragging = True
@@ -835,7 +836,7 @@ class LocalAIApp:
                         pyautogui.mouseUp(_pause=False)
                         dragging = False
 
-                    pinch_dbl = math.hypot(lm[4].x - lm[12].x, lm[4].y - lm[12].y) < 0.045
+                    pinch_dbl = math.hypot(lm[4].x - lm[12].x, lm[4].y - lm[12].y) < 0.028
                     if pinch_dbl and time.time() - last_click > 1.0:
                         pyautogui.doubleClick(_pause=False)
                         last_click = time.time()
