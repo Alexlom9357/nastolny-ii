@@ -1124,8 +1124,8 @@ class LocalAIApp:
                 return
 
         while self.wake_enabled.get():
-            if self.is_recording or self.is_generating or self.is_speaking:
-                time.sleep(0.5)
+            if self.is_recording or self.is_generating:
+                time.sleep(0.2)
                 continue
             try:
                 audio_np = self._record_until_silence(max_seconds=20, silence_limit=2.5, threshold=0.005)
