@@ -784,21 +784,19 @@ class LocalAIApp:
             return
         self.is_speaking = True
         try:
-            import torch
+            from piper import PiperVoice
+            voice_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices", "ru_RU-irina-medium.onnx")
             if self.silero_model is None:
-                self.silero_model, _ = torch.hub.load(
-                    repo_or_dir="snakers4/silero-models",
-                    model="silero_tts",
-                    language="ru",
-                    speaker="v4_ru",
-                    trust_repo=True,
-                )
-            speaker = VOICES.get(self.settings.get("voice", "Женский (Ксения)"), "xenia")
-            audio = self.silero_model.apply_tts(text=clean, speaker=speaker, sample_rate=48000)
-            sd.play(audio.numpy(), samplerate=48000)
-            sd.wait()
+                self.silero_model = PiperVoice.load(voice_path)
+            chunks = []
+            for audio_chunk in self.silero_model.synthesize(clean):
+                chunks.append(audio_chunk.audio_int16_bytes)
+            if chunks:
+                pcm = np.frombuffer(b"".join(chunks), dtype=np.int16).astype(np.float32) / 32768.0
+                sd.play(pcm, samplerate=self.silero_model.config.sample_rate)
+                sd.wait()
         except Exception as exc:
-            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса Silero: {e}]\n", "system"))
+            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса Piper: {e}]\n", "system"))
         finally:
             self.is_speaking = False
         self.tts_queue = queue.Queue()
