@@ -1,5 +1,6 @@
 import json
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -96,6 +97,8 @@ class LocalAIApp:
         self.is_generating = False
         self.is_recording = False
         self.is_speaking = False
+        self.tts_queue = queue.Queue()
+        threading.Thread(target=self._tts_worker, daemon=True).start()
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
         self.wake_enabled = tk.BooleanVar(value=True)
@@ -424,6 +427,7 @@ class LocalAIApp:
         )
 
         full_reply = []
+        tts_buf = ""
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
                 for raw_line in resp:
@@ -434,15 +438,23 @@ class LocalAIApp:
                     if chunk:
                         full_reply.append(chunk)
                         self.root.after(0, lambda c=chunk: self.append_text(c))
+                        if self.tts_enabled.get() and VOICE_AVAILABLE:
+                            tts_buf += chunk
+                            parts = re.split(r"(?<=[.!?])\s+|\n+", tts_buf)
+                            if len(parts) > 1:
+                                for sent in parts[:-1]:
+                                    if sent.strip():
+                                        self.tts_queue.put(sent)
+                                tts_buf = parts[-1]
                     if data.get("done"):
                         break
+            if self.tts_enabled.get() and VOICE_AVAILABLE and tts_buf.strip():
+                self.tts_queue.put(tts_buf)
             reply_text = "".join(full_reply)
             self.messages.append({"role": "assistant", "content": reply_text})
             self.save_history()
             self.root.after(0, lambda: self.append_text("\n\n"))
             self.execute_agent_actions(reply_text)
-            if self.tts_enabled.get() and VOICE_AVAILABLE:
-                threading.Thread(target=self.speak_text, args=(reply_text,), daemon=True).start()
         except Exception as exc:
             self.root.after(0, lambda e=exc: self.append_text(f"\n[Ошибка: {e}]\n\n", "system"))
         finally:
@@ -533,6 +545,14 @@ class LocalAIApp:
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка поиска: {e}]\n\n", "system"))
 
+    def _tts_worker(self):
+        while True:
+            text = self.tts_queue.get()
+            try:
+                self.speak_text(text)
+            finally:
+                self.tts_queue.task_done()
+
     def speak_text(self, text: str):
         clean = re.sub(r"\[CMD:.*?\]", "", text)
         clean = re.sub(r"\[OPEN:.*?\]", "", clean)
@@ -575,6 +595,8 @@ class LocalAIApp:
                 pass
         finally:
             self.is_speaking = False
+        self.tts_queue = queue.Queue()
+        threading.Thread(target=self._tts_worker, daemon=True).start()
 
     def toggle_voice_input(self):
         if not VOICE_AVAILABLE:
