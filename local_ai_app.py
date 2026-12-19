@@ -55,6 +55,9 @@ SYSTEM_PROMPT = (
     "4. Посмотреть на экран пользователя (сделать скриншот): [SCREENSHOT]\n"
     "5. Поставить таймер/напоминание: [TIMER: минуты | текст напоминания]\n"
     "6. Запомнить важный факт о пользователе навсегда: [REMEMBER: факт]\n"
+    "7. Напечатать текст на клавиатуре в активном окне: [TYPE: текст]\n"
+    "8. Управление без рук (скролл, клик, клавиши): используй [CMD: python -c \"import pyautogui; ...\"]\n"
+    "Примеры: pyautogui.scroll(-500), pyautogui.scroll(500), pyautogui.press('enter'), pyautogui.hotkey('alt','tab'), pyautogui.click()\n"
     "Примеры:\n"
     "- Открыть YouTube поиск: [CMD: start \"https://www.youtube.com/results?search_query=игры\"]\n"
     "- Открыть Google поиск: [CMD: start \"https://www.google.com/search?q=рецепт\"]\n"
@@ -732,6 +735,14 @@ class LocalAIApp:
                 threading.Thread(target=_timer_fn, daemon=True).start()
             except Exception:
                 pass
+
+        for txt in re.findall(r"\[TYPE:\s*(.+?)\]", text):
+            try:
+                import pyautogui
+                pyautogui.write(txt, interval=0.02)
+                self.root.after(0, lambda t=txt: self.append_text(f"[Напечатано: {t}]\n\n", "system"))
+            except Exception as exc:
+                self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка ввода: {e}]\n\n", "system"))
 
         if "[SCREENSHOT]" in text:
             try:
