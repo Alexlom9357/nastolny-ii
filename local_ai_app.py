@@ -580,7 +580,9 @@ class LocalAIApp:
         mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
         msgs = list(self.messages)
         if msgs and msgs[0].get("role") == "system":
-            custom_prompt = SYSTEM_PROMPT.replace("Алекса", self.settings["name"])
+            is_male = "Мужской" in self.settings.get("voice", "")
+            gender_line = "Ты — парень, общаешься в мужском роде." if is_male else "Ты — молодая девушка, общаешься в женском роде, нежно и тепло."
+            custom_prompt = gender_line + " " + SYSTEM_PROMPT.replace("Алекса", self.settings["name"])
             extra = self.settings.get("extra_prompt", "").strip()
             if extra:
                 custom_prompt += " " + extra
@@ -782,6 +784,7 @@ class LocalAIApp:
             pyautogui.FAILSAFE = False
             sw, sh = pyautogui.size()
             cap = cv2.VideoCapture(0)
+            last_click = 0.0
             while self.finger_tracking and cap.isOpened():
                 ok, frame = cap.read()
                 if not ok:
@@ -792,10 +795,21 @@ class LocalAIApp:
                 contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 if contours:
                     largest = max(contours, key=cv2.contourArea)
-                    if cv2.contourArea(largest) > 2000:
-                        topmost = tuple(largest[largest[:, :, 1].argmin()][0])
-                        h, w = frame.shape[:2]
-                        pyautogui.moveTo(int(topmost[0] / w * sw), int(topmost[1] / h * sh), _pause=False)
+                    area = cv2.contourArea(largest)
+                    if area > 2000:
+                        x, y, cw, ch = cv2.boundingRect(largest)
+                        aspect = ch / max(cw, 1)
+                        if aspect < 1.05:
+                            # Кулак / компактная форма — пауза, не двигаем мышку
+                            continue
+                        if cw > ch * 0.85 and time.time() - last_click > 1.2:
+                            # Широкая ладонь / 2+ пальца — двойной клик
+                            pyautogui.doubleClick(_pause=False)
+                            last_click = time.time()
+                        else:
+                            topmost = tuple(largest[largest[:, :, 1].argmin()][0])
+                            h, w = frame.shape[:2]
+                            pyautogui.moveTo(int(topmost[0] / w * sw), int(topmost[1] / h * sh), _pause=False)
             cap.release()
         except Exception as exc:
             self.finger_tracking = False
@@ -827,7 +841,7 @@ class LocalAIApp:
             voice_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices", "ru_RU-irina-medium.onnx")
             if self.silero_model is None:
                 self.silero_model = PiperVoice.load(voice_path)
-            syn_cfg = SynthesisConfig(length_scale=0.88, noise_scale=0.85, noise_w_scale=0.9)
+            syn_cfg = SynthesisConfig(length_scale=0.92, noise_scale=0.667, noise_w_scale=0.8)
             chunks = [c.audio_int16_bytes for c in self.silero_model.synthesize(clean, syn_config=syn_cfg)]
             if chunks:
                 pcm = np.frombuffer(b"".join(chunks), dtype=np.int16).astype(np.float32) / 32768.0
