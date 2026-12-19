@@ -784,49 +784,12 @@ class LocalAIApp:
             return
         self.is_speaking = True
         try:
-            import asyncio
-            import tempfile
-            import av
-            import edge_tts
-
-            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-                tmp_mp3 = tf.name
-            mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
-            voice_id = "ru-RU-DmitryNeural" if "Мужской" in self.settings.get("voice", "") else "ru-RU-SvetlanaNeural"
-
-            async def _gen():
-                comm = edge_tts.Communicate(clean, voice_id, rate=mood_cfg["rate"])
-                await comm.save(tmp_mp3)
-
-            asyncio.run(_gen())
-            try:
-                with av.open(tmp_mp3) as container:
-                    stream = container.streams.audio[0]
-                    resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
-                    frames = []
-                    for frame in container.decode(stream):
-                        for rf in resampler.resample(frame):
-                            frames.append(rf.to_ndarray().flatten())
-                if frames:
-                    audio = np.concatenate(frames)
-                    sd.play(audio, samplerate=24000)
-                    sd.wait()
-                    return
-            finally:
-                try:
-                    os.remove(tmp_mp3)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-
-        # Offline fallback: Piper TTS
-        try:
-            from piper import PiperVoice
+            from piper import PiperVoice, SynthesisConfig
             voice_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices", "ru_RU-irina-medium.onnx")
             if self.silero_model is None:
                 self.silero_model = PiperVoice.load(voice_path)
-            chunks = [c.audio_int16_bytes for c in self.silero_model.synthesize(clean)]
+            syn_cfg = SynthesisConfig(length_scale=0.88, noise_scale=0.85, noise_w_scale=0.9)
+            chunks = [c.audio_int16_bytes for c in self.silero_model.synthesize(clean, syn_config=syn_cfg)]
             if chunks:
                 pcm = np.frombuffer(b"".join(chunks), dtype=np.int16).astype(np.float32) / 32768.0
                 sd.play(pcm, samplerate=self.silero_model.config.sample_rate)
