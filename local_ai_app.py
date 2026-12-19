@@ -25,7 +25,8 @@ DEFAULT_MODEL = "qwen2.5:7b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 
 SYSTEM_PROMPT = (
-    "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows (как Сири или Джарвис). Отвечай кратко и по делу на русском языке. "
+    "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows (как Сири или Джарвис). "
+    "Отвечай кратко, по делу и ТОЛЬКО на русском языке (никогда не используй китайские иероглифы). "
     "У тебя есть инструменты:\n"
     "1. Узнать факт, погоду, курс, новости: [SEARCH: поисковый запрос]\n"
     "2. Открыть любую установленную программу или игру по названию: [OPEN: название_программы]\n"
@@ -553,11 +554,14 @@ class LocalAIApp:
             asyncio.run(_gen())
             with av.open(tmp_mp3) as container:
                 stream = container.streams.audio[0]
-                sr = stream.rate
-                frames = [f.to_ndarray() for f in container.decode(stream)]
+                resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
+                frames = []
+                for frame in container.decode(stream):
+                    for rf in resampler.resample(frame):
+                        frames.append(rf.to_ndarray().flatten())
             if frames:
-                audio = np.concatenate(frames, axis=1).T
-                sd.play(audio, samplerate=sr)
+                audio = np.concatenate(frames)
+                sd.play(audio, samplerate=24000)
                 sd.wait()
         except Exception:
             try:
