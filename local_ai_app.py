@@ -778,21 +778,24 @@ class LocalAIApp:
     def _finger_mouse_loop(self):
         try:
             import cv2
-            import mediapipe as mp
             import pyautogui
             pyautogui.FAILSAFE = False
             sw, sh = pyautogui.size()
             cap = cv2.VideoCapture(0)
-            hands = mp.solutions.hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
             while self.finger_tracking and cap.isOpened():
                 ok, frame = cap.read()
                 if not ok:
                     continue
                 frame = cv2.flip(frame, 1)
-                res = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                if res.multi_hand_landmarks:
-                    lm = res.multi_hand_landmarks[0].landmark[8]  # Index finger tip
-                    pyautogui.moveTo(int(lm.x * sw), int(lm.y * sh), _pause=False)
+                ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
+                mask = cv2.inRange(ycrcb, np.array([0, 133, 77]), np.array([255, 173, 127]))
+                contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if contours:
+                    largest = max(contours, key=cv2.contourArea)
+                    if cv2.contourArea(largest) > 2000:
+                        topmost = tuple(largest[largest[:, :, 1].argmin()][0])
+                        h, w = frame.shape[:2]
+                        pyautogui.moveTo(int(topmost[0] / w * sw), int(topmost[1] / h * sh), _pause=False)
             cap.release()
         except Exception as exc:
             self.finger_tracking = False
