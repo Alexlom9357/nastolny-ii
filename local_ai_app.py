@@ -611,6 +611,46 @@ class LocalAIApp:
         if "youtube music" in low or "ютуб мьюзик" in low:
             self.execute_agent_actions('[CMD: start "https://music.youtube.com"]')
             return
+        if any(k in low for k in ("на весь экран", "полный экран")):
+            import pyautogui
+            pyautogui.press("f11")
+            self.append_text("[На весь экран (F11)]\n\n", "system")
+            return
+        if "сверни всё" in low or "свернуть всё" in low:
+            import pyautogui
+            pyautogui.hotkey("win", "d")
+            self.append_text("[Свернула все окна]\n\n", "system")
+            return
+        if "закрой вкладку" in low:
+            import pyautogui
+            pyautogui.hotkey("ctrl", "w")
+            self.append_text("[Закрыла вкладку]\n\n", "system")
+            return
+        if "закрой окно" in low:
+            import pyautogui
+            pyautogui.hotkey("alt", "f4")
+            self.append_text("[Закрыла окно]\n\n", "system")
+            return
+        if low in ("пауза", "продолжить", "стоп видео"):
+            import pyautogui
+            pyautogui.press("space")
+            self.append_text("[Пауза/Плей]\n\n", "system")
+            return
+        if "громче" in low:
+            import pyautogui
+            pyautogui.press("volumeup", presses=5)
+            self.append_text("[Сделала громче]\n\n", "system")
+            return
+        if "тише" in low:
+            import pyautogui
+            pyautogui.press("volumedown", presses=5)
+            self.append_text("[Сделала тише]\n\n", "system")
+            return
+        if "без звука" in low or "выключи звук" in low:
+            import pyautogui
+            pyautogui.press("volumemute")
+            self.append_text("[Звук переключён]\n\n", "system")
+            return
 
         self.is_generating = True
         self.send_btn.config(state=tk.DISABLED, text="Думаю...")
