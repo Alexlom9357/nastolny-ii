@@ -613,6 +613,22 @@ class LocalAIApp:
             return
         if any(k in low for k in ("на весь экран", "полный экран")):
             import pyautogui
+            import pygetwindow as gw
+            target_win = None
+            if "chrome" in low or "хром" in low or "браузер" in low:
+                wins = gw.getWindowsWithTitle("Chrome")
+                if wins:
+                    target_win = wins[0]
+            if target_win:
+                try:
+                    target_win.activate()
+                    time.sleep(0.2)
+                    target_win.maximize()
+                except Exception:
+                    pass
+            else:
+                pyautogui.hotkey("alt", "tab")
+                time.sleep(0.2)
             pyautogui.press("f11")
             self.append_text("[На весь экран (F11)]\n\n", "system")
             return
