@@ -573,11 +573,11 @@ class LocalAIApp:
         self.save_history()
 
         low = prompt.lower()
+        if any(k in low for k in ("выключи жесты", "отключи жесты", "отключить управление жестами", "выключить управление жестами", "хватит следить", "останови жесты")):
+            self.execute_agent_actions("[FINGER_MOUSE_OFF]")
+            return
         if any(k in low for k in ("управление жестами", "включи жесты", "следи за пальцем", "следи за рукой")):
             self.execute_agent_actions("[FINGER_MOUSE_ON]")
-            return
-        if any(k in low for k in ("выключи жесты", "хватит следить", "останови жесты")):
-            self.execute_agent_actions("[FINGER_MOUSE_OFF]")
             return
         if "открой браузер" in low:
             self.execute_agent_actions('[CMD: start "https://google.com"]')
