@@ -806,6 +806,8 @@ class LocalAIApp:
             opts = mp_vis.HandLandmarkerOptions(
                 base_options=mp_py.BaseOptions(model_asset_path=model_path),
                 num_hands=1,
+                min_hand_detection_confidence=0.75,
+                min_tracking_confidence=0.75,
             )
             landmarker = mp_vis.HandLandmarker.create_from_options(opts)
             cap = cv2.VideoCapture(0)
@@ -823,9 +825,9 @@ class LocalAIApp:
                 if res.hand_landmarks:
                     lm = res.hand_landmarks[0]
                     tx, ty = lm[8].x * sw, lm[8].y * sh
-                    if math.hypot(tx - smooth_x, ty - smooth_y) > 4:
-                        smooth_x = smooth_x * 0.82 + tx * 0.18
-                        smooth_y = smooth_y * 0.82 + ty * 0.18
+                    if math.hypot(tx - smooth_x, ty - smooth_y) > 15:
+                        smooth_x = smooth_x * 0.88 + tx * 0.12
+                        smooth_y = smooth_y * 0.88 + ty * 0.12
                         pyautogui.moveTo(int(smooth_x), int(smooth_y), _pause=False)
 
                     pinch_drag = math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.032
