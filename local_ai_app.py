@@ -446,8 +446,15 @@ class LocalAIApp:
             self.root.after(0, self.finish_generation)
 
     def execute_agent_actions(self, text: str):
+        aliases = {
+            "стим": "steam", "с тем": "steam", "тем": "steam",
+            "телеграм": "telegram", "телеграмм": "telegram",
+            "дискорд": "discord", "хром": "chrome", "браузер": "chrome",
+            "блокнот": "notepad", "калькулятор": "calc",
+        }
         for app_name in re.findall(r"\[OPEN:\s*(.+?)\]", text):
             app_name = app_name.strip().lower()
+            app_name = aliases.get(app_name, app_name)
             search_dirs = [
                 os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
                 os.path.join(os.environ.get("PROGRAMDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
