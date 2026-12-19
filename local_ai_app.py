@@ -779,37 +779,53 @@ class LocalAIApp:
 
     def _finger_mouse_loop(self):
         try:
+            import math
             import cv2
+            import mediapipe as mp
+            from mediapipe.tasks import python as mp_py
+            from mediapipe.tasks.python import vision as mp_vis
             import pyautogui
             pyautogui.FAILSAFE = False
             sw, sh = pyautogui.size()
+            model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices", "hand_landmarker.task")
+            opts = mp_vis.HandLandmarkerOptions(
+                base_options=mp_py.BaseOptions(model_asset_path=model_path),
+                num_hands=1,
+            )
+            landmarker = mp_vis.HandLandmarker.create_from_options(opts)
             cap = cv2.VideoCapture(0)
+            dragging = False
             last_click = 0.0
+            smooth_x, smooth_y = sw / 2, sh / 2
             while self.finger_tracking and cap.isOpened():
                 ok, frame = cap.read()
                 if not ok:
                     continue
                 frame = cv2.flip(frame, 1)
-                ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
-                mask = cv2.inRange(ycrcb, np.array([0, 133, 77]), np.array([255, 173, 127]))
-                contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                if contours:
-                    largest = max(contours, key=cv2.contourArea)
-                    area = cv2.contourArea(largest)
-                    if area > 2000:
-                        x, y, cw, ch = cv2.boundingRect(largest)
-                        aspect = ch / max(cw, 1)
-                        if aspect < 1.05:
-                            # Кулак / компактная форма — пауза, не двигаем мышку
-                            continue
-                        if cw > ch * 0.85 and time.time() - last_click > 1.2:
-                            # Широкая ладонь / 2+ пальца — двойной клик
-                            pyautogui.doubleClick(_pause=False)
-                            last_click = time.time()
-                        else:
-                            topmost = tuple(largest[largest[:, :, 1].argmin()][0])
-                            h, w = frame.shape[:2]
-                            pyautogui.moveTo(int(topmost[0] / w * sw), int(topmost[1] / h * sh), _pause=False)
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                res = landmarker.detect(mp_img)
+                if res.hand_landmarks:
+                    lm = res.hand_landmarks[0]
+                    tx, ty = lm[8].x * sw, lm[8].y * sh
+                    smooth_x = smooth_x * 0.65 + tx * 0.35
+                    smooth_y = smooth_y * 0.65 + ty * 0.35
+                    pyautogui.moveTo(int(smooth_x), int(smooth_y), _pause=False)
+
+                    pinch_drag = math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.045
+                    if pinch_drag and not dragging:
+                        pyautogui.mouseDown(_pause=False)
+                        dragging = True
+                    elif not pinch_drag and dragging:
+                        pyautogui.mouseUp(_pause=False)
+                        dragging = False
+
+                    pinch_dbl = math.hypot(lm[4].x - lm[12].x, lm[4].y - lm[12].y) < 0.045
+                    if pinch_dbl and time.time() - last_click > 1.0:
+                        pyautogui.doubleClick(_pause=False)
+                        last_click = time.time()
+            if dragging:
+                pyautogui.mouseUp(_pause=False)
             cap.release()
         except Exception as exc:
             self.finger_tracking = False
