@@ -340,6 +340,8 @@ class LocalAIApp:
         ok = ensure_ollama_running()
         if ok:
             self.root.after(0, lambda: self.status_label.config(text=f"Готов ({DEFAULT_MODEL})", fg="#a6e3a1"))
+            if self.tts_enabled.get() and VOICE_AVAILABLE:
+                self.tts_queue.put(f"{self.settings['name']} готова к работе. Чем могу помочь?")
         else:
             self.root.after(0, lambda: self.status_label.config(text="Ошибка: Ollama не отвечает", fg="#f38ba8"))
 
