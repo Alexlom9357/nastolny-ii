@@ -814,6 +814,7 @@ class LocalAIApp:
             dragging = False
             last_click = 0.0
             smooth_x, smooth_y = sw / 2, sh / 2
+            prev_scroll_y = None
             while self.finger_tracking and cap.isOpened():
                 ok, frame = cap.read()
                 if not ok:
@@ -824,6 +825,16 @@ class LocalAIApp:
                 res = landmarker.detect(mp_img)
                 if res.hand_landmarks:
                     lm = res.hand_landmarks[0]
+                    two_fingers = (lm[8].y < lm[6].y) and (lm[12].y < lm[10].y) and (lm[16].y > lm[14].y)
+                    if two_fingers and not dragging:
+                        if prev_scroll_y is not None:
+                            dy = lm[8].y - prev_scroll_y
+                            if abs(dy) > 0.008:
+                                pyautogui.scroll(int(-dy * 1200), _pause=False)
+                        prev_scroll_y = lm[8].y
+                        continue
+                    prev_scroll_y = None
+
                     tx, ty = lm[8].x * sw, lm[8].y * sh
                     if math.hypot(tx - smooth_x, ty - smooth_y) > 8:
                         smooth_x = smooth_x * 0.88 + tx * 0.12
