@@ -95,6 +95,7 @@ class LocalAIApp:
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
         self.wake_enabled = tk.BooleanVar(value=True)
+        self.no_wake_word = tk.BooleanVar(value=False)
 
         # Top bar
         top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
@@ -185,6 +186,20 @@ class LocalAIApp:
             cursor="hand2",
         )
         wake_check.pack(side=tk.RIGHT, padx=(0, 8))
+
+        no_wake_check = tk.Checkbutton(
+            top_frame,
+            text="💬 Без 'Алекс'",
+            variable=self.no_wake_word,
+            bg="#181825",
+            fg="#cdd6f4",
+            selectcolor="#313244",
+            activebackground="#181825",
+            activeforeground="#cdd6f4",
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        no_wake_check.pack(side=tk.RIGHT, padx=(0, 8))
 
         # Input area (pack at bottom first so it's never hidden)
         input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
@@ -601,7 +616,10 @@ class LocalAIApp:
                 segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True)
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
-                if any(w in lower for w in ("алекс", "alex", "олекс", "аликс")):
+                if self.no_wake_word.get():
+                    if text:
+                        self.root.after(0, lambda c=text: self._send_voice_text(c))
+                elif any(w in lower for w in ("алекс", "alex", "олекс", "аликс")):
                     cmd = re.sub(r"(?i)^.*?(алекс|alex|олекс|аликс)[,:\s]*", "", text).strip()
                     if cmd:
                         self.root.after(0, lambda c=cmd: self._send_voice_text(c))
