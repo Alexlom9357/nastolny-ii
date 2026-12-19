@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import winreg
 
 # Safe stdio under pythonw.exe (windowless mode)
 if sys.stdout is None:
@@ -101,13 +102,13 @@ WHISPER_HALLUCINATIONS = (
 )
 
 BASE_SYSTEM_PROMPT = (
-    "Тебя зовут {name}. Ты — умный локальный голосовой ИИ-ассистент и полноценный собеседник для Windows, "
-    "созданный в том числе для удобного управления компьютером без рук и помощи людям с ограниченными возможностями. "
-    "Отвечай ТОЛЬКО на чистом русском языке (никогда не используй китайские иероглифы или другие языки). "
-    "Когда пользователь просит выполнить любое действие на компьютере, в браузере, с окнами, звуком, текстом или экраном — "
-    "ОБЯЗАТЕЛЬНО вызывай подходящий инструмент (tool), а НЕ пиши инструкции 'откройте сами и нажмите'. "
-    "Если пользователь просит нажать что-то на экране или проверить, что открыто — используй click_on_screen или inspect_screen. "
-    "В обычной беседе рассуждай живо, умно и естественно (2-4 предложения, если не просят рассказать подробнее)."
+    "Тебя зовут {name}. Ты — умный локальный голосовой ИИ-ассистент и собеседник для Windows, "
+    "созданный для полного управления компьютером без рук и помощи людям с ограниченными возможностями. "
+    "Отвечай ТОЛЬКО на чистом русском языке (никогда не используй китайские иероглифы). "
+    "Когда пользователь просит выполнить действие на ПК, в браузере, с окнами, звуком, текстом или экраном — "
+    "вызывай подходящий инструмент (tool) БЕЗ лишней болтовни и БЕЗ вопросов 'что будем делать первым делом?'. "
+    "НИКОГДА не пиши инструкции 'откройте сами и нажмите'. "
+    "В обычной беседе (когда действие на ПК не требуется) общайся живо, умно и естественно (1-3 предложения, если не просят подробнее)."
 )
 
 AGENT_TOOLS = [
@@ -378,6 +379,7 @@ class LocalAIApp:
         self.is_generating = False
         self.is_recording = False
         self.is_speaking = False
+        self.mute_mic_until = 0.0
         self.tts_abort = False
         self.finger_tracking = False
         self.wake_thread_running = False
@@ -567,6 +569,23 @@ class LocalAIApp:
             cursor="hand2",
         )
         self.voice_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8))
+
+        self.stop_btn = tk.Button(
+            input_frame,
+            text="⏹ Стоп",
+            command=self.stop_speaking,
+            bg="#f38ba8",
+            fg="#11111b",
+            activebackground="#eba0ac",
+            activeforeground="#11111b",
+            relief=tk.FLAT,
+            padx=10,
+            pady=10,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        )
+        self.stop_btn.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8))
+        self.root.bind("<Escape>", lambda _e: self.stop_speaking())
 
         self.input_text = tk.Text(
             input_frame,
@@ -1047,25 +1066,77 @@ class LocalAIApp:
 
     # ---------------- Tool Execution Engine ----------------
 
+    def _force_foreground_hwnd(self, hwnd: int) -> bool:
+        if not hwnd:
+            return False
+        try:
+            user32 = ctypes.windll.user32
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            else:
+                user32.ShowWindow(hwnd, 5)  # SW_SHOW
+            # Press & release virtual Alt key so Windows allows SetForegroundWindow from background process
+            user32.keybd_event(0x12, 0, 0, 0)
+            user32.SetForegroundWindow(hwnd)
+            user32.keybd_event(0x12, 0, 2, 0)
+            return True
+        except Exception:
+            return False
+
+    def _find_in_app_paths_registry(self, search_key: str):
+        exe_candidates = [f"{search_key}.exe"]
+        reg_map = {
+            "chrome": ["chrome.exe"],
+            "edge": ["msedge.exe"],
+            "firefox": ["firefox.exe"],
+            "steam": ["steam.exe"],
+            "telegram": ["Telegram.exe"],
+            "discord": ["Discord.exe"],
+        }
+        if search_key in reg_map:
+            exe_candidates = reg_map[search_key] + exe_candidates
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for exe_name in exe_candidates:
+                try:
+                    with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}") as k:
+                        val = winreg.QueryValue(k, None)
+                        if val and os.path.isfile(val.strip('"')):
+                            return val.strip('"')
+                except Exception:
+                    pass
+        return None
+
     def _find_target_window(self, query_name: str):
         try:
             import pygetwindow as gw
             q = (query_name or "").strip().lower()
             win_aliases = {
-                "хром": "chrome", "гугл": "chrome", "браузер": "chrome",
+                "хром": "chrome", "гугл": "chrome", "гугл хром": "chrome", "google chrome": "chrome", "браузер": "chrome",
                 "стим": "steam", "телеграм": "telegram", "дискорд": "discord",
                 "блокнот": "блокнот", "notepad": "блокнот", "ютуб": "youtube",
+                "калькулятор": "калькулятор", "calc": "калькулятор",
+                "проводник": "проводник", "explorer": "проводник",
             }
             q_mapped = win_aliases.get(q, q)
             words = [w for w in re.split(r"\s+", q_mapped) if len(w) > 2]
             for w in gw.getAllWindows():
-                if not w.title or not w.visible or "Настольный ИИ" in w.title:
+                if not w.title or not w.visible or "Настольный ИИ" in w.title or w.title == "Program Manager":
                     continue
                 tl = w.title.lower()
                 if (q_mapped and q_mapped in tl) or any(wd in tl for wd in words):
                     return w
         except Exception:
             pass
+        return None
+
+    def _wait_and_verify_window(self, search_key: str, timeout: float = 4.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            w = self._find_target_window(search_key)
+            if w is not None:
+                self._force_foreground_hwnd(getattr(w, "_hWnd", 0))
+                return w
+            time.sleep(0.25)
         return None
 
     def execute_tool(self, name: str, args: dict) -> str:
@@ -1097,18 +1168,24 @@ class LocalAIApp:
             raw_name = str(args.get("name", "")).strip()
             low_name = raw_name.lower()
             builtin_cmds = {
-                "блокнот": "notepad.exe", "notepad": "notepad.exe",
-                "калькулятор": "calc.exe", "calc": "calc.exe", "calculator": "calc.exe",
-                "проводник": "explorer.exe", "explorer": "explorer.exe",
-                "диспетчер задач": "taskmgr.exe", "taskmgr": "taskmgr.exe",
-                "настройки": "ms-settings:", "параметры": "ms-settings:",
-                "paint": "mspaint.exe", "пейнт": "mspaint.exe",
-                "командная строка": "cmd.exe", "терминал": "powershell.exe",
+                "блокнот": ("notepad.exe", "блокнот"), "notepad": ("notepad.exe", "блокнот"),
+                "калькулятор": ("calc.exe", "калькулятор"), "calc": ("calc.exe", "калькулятор"), "calculator": ("calc.exe", "калькулятор"),
+                "проводник": ("explorer.exe", "проводник"), "explorer": ("explorer.exe", "проводник"),
+                "диспетчер задач": ("taskmgr.exe", "диспетчер"), "taskmgr": ("taskmgr.exe", "диспетчер"),
+                "настройки": ("ms-settings:", "параметры"), "параметры": ("ms-settings:", "параметры"),
+                "paint": ("mspaint.exe", "paint"), "пейнт": ("mspaint.exe", "paint"),
+                "командная строка": ("cmd.exe", "cmd"), "терминал": ("powershell.exe", "powershell"),
             }
-            for k, exe in builtin_cmds.items():
+            for k, (exe, verify_key) in builtin_cmds.items():
                 if k in low_name:
-                    os.startfile(exe)
-                    msg = f"Открыла {raw_name}."
+                    try:
+                        os.startfile(exe)
+                    except Exception as exc:
+                        msg = f"Ошибка запуска {raw_name}: {exc}"
+                        self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                        return msg
+                    win = self._wait_and_verify_window(verify_key, timeout=3.5)
+                    msg = f"Открыла {raw_name}, окно активно на экране." if win else f"Команда запуска {raw_name} отправлена."
                     self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
                     return msg
 
@@ -1116,7 +1193,7 @@ class LocalAIApp:
                 "стим": "steam", "с тем": "steam", "тем": "steam",
                 "телеграм": "telegram", "телеграмм": "telegram",
                 "дискорд": "discord",
-                "хром": "chrome", "гугл хром": "chrome", "браузер": "chrome", "google chrome": "chrome",
+                "хром": "chrome", "гугл хром": "chrome", "браузер": "chrome", "google chrome": "chrome", "гугл": "chrome",
                 "тикток": "tiktok", "тик ток": "tiktok",
                 "обс": "obs", "блендер": "blender", "роблокс": "roblox",
             }
@@ -1126,49 +1203,64 @@ class LocalAIApp:
                     search_key = v
                     break
 
-            # If window is already open, bring it to foreground!
+            # 1. If window is already visibly open on desktop, bring it straight to foreground via Win32!
             existing_win = self._find_target_window(search_key)
             if existing_win:
-                try:
-                    if existing_win.isMinimized:
-                        existing_win.restore()
-                    existing_win.activate()
-                    msg = f"Переключила на уже открытое окно: {existing_win.title}."
-                    self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
-                    return msg
-                except Exception:
-                    pass
-
-            search_dirs = [
-                os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
-                os.path.join(os.environ.get("PROGRAMDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
-                os.path.join(os.path.expanduser("~"), "Desktop"),
-                os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Desktop"),
-            ]
-            candidates = []
-            for base in search_dirs:
-                if not os.path.isdir(base):
-                    continue
-                for root_dir, _, files in os.walk(base):
-                    for fn in files:
-                        if fn.lower().endswith((".lnk", ".exe", ".url")):
-                            stem = os.path.splitext(fn)[0].lower()
-                            if "uninstall" in stem or "удалить" in stem:
-                                continue
-                            score = difflib.SequenceMatcher(None, search_key, stem).ratio()
-                            if search_key in stem:
-                                score += 0.5
-                            candidates.append((score, os.path.join(root_dir, fn), fn))
-
-            candidates.sort(key=lambda x: x[0], reverse=True)
-            if candidates and candidates[0][0] >= 0.55:
-                best_path = candidates[0][1]
-                os.startfile(best_path)
-                msg = f"Запустила {os.path.splitext(candidates[0][2])[0]}."
+                self._force_foreground_hwnd(getattr(existing_win, "_hWnd", 0))
+                msg = f"Окно {raw_name} уже открыто — вывела его на передний план."
                 self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
                 return msg
 
-            msg = f"Не нашла установленную программу '{raw_name}' в меню Пуск или на рабочем столе."
+            # 2. Check Windows Registry App Paths (exact path for Chrome, Steam, Edge, etc.)
+            launch_path = self._find_in_app_paths_registry(search_key)
+
+            # 3. Otherwise search Start Menu & Desktop shortcuts
+            if not launch_path:
+                search_dirs = [
+                    os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+                    os.path.join(os.environ.get("PROGRAMDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+                    os.path.join(os.path.expanduser("~"), "Desktop"),
+                    os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Desktop"),
+                ]
+                candidates = []
+                for base in search_dirs:
+                    if not os.path.isdir(base):
+                        continue
+                    for root_dir, _, files in os.walk(base):
+                        for fn in files:
+                            if fn.lower().endswith((".lnk", ".exe", ".url")):
+                                stem = os.path.splitext(fn)[0].lower()
+                                if "uninstall" in stem or "удалить" in stem:
+                                    continue
+                                score = difflib.SequenceMatcher(None, search_key, stem).ratio()
+                                if search_key in stem:
+                                    score += 0.5
+                                candidates.append((score, os.path.join(root_dir, fn), fn))
+                candidates.sort(key=lambda x: x[0], reverse=True)
+                if candidates and candidates[0][0] >= 0.55:
+                    launch_path = candidates[0][1]
+
+            if launch_path:
+                try:
+                    if launch_path.lower().endswith(".exe"):
+                        subprocess.Popen([launch_path])
+                    else:
+                        os.startfile(launch_path)
+                except Exception as exc:
+                    msg = f"Не удалось запустить {raw_name}: {exc}"
+                    self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                    return msg
+
+                # Verify that a real visible window actually appeared on screen!
+                win = self._wait_and_verify_window(search_key, timeout=4.5)
+                if win:
+                    msg = f"Открыла {raw_name} — окно активно на экране."
+                else:
+                    msg = f"Запустила {raw_name}, программа загружается."
+                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                return msg
+
+            msg = f"Не удалось открыть '{raw_name}' — программа не найдена на этом компьютере."
             self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
             return msg
 
@@ -1570,11 +1662,15 @@ class LocalAIApp:
         if any(k in low for k in ("выключи управление голосом", "отключи управление голосом", "выключи голосовое управление", "отключи голосовое управление", "выключи голос", "отключи голос")):
             self.append_text("Вы: ", "user")
             self.append_text(prompt + "\n\n")
-            self.wake_enabled.set(False)
+            self.set_wake_state(False)
             self.append_text("[Голосовое управление выключено]\n\n", "system")
             self.enqueue_speech("Голосовое управление выключено.")
             return
-        if any(k in low for k in ("полное управление голосом", "включи управление голосом", "включить голосовое управление", "включи голосовое управление", "управление голосом", "голосовое управление")):
+        if any(k in low for k in (
+            "полное управление голосом", "включи управление голосом", "включить голосовое управление",
+            "включи голосовое управление", "включение голосового управления", "клацового управления",
+            "гласового управления", "голосвого управления", "управление голосом", "голосовое управление",
+        )):
             self.append_text("Вы: ", "user")
             self.append_text(prompt + "\n\n")
             res = self.execute_tool("switch_control_mode", {"mode": "voice"})
@@ -1594,6 +1690,25 @@ class LocalAIApp:
             self.enqueue_speech(res)
             return
 
+        # Fast 0ms verified execution for direct open/close app commands (no LLM hallucination possible!)
+        m_direct_open = re.match(r"^(?:открой|открыть|открывай|запусти|запустить)\s+(?:приложение\s+|программу\s+)?([а-яa-z0-9\s._-]{2,35})$", low)
+        if m_direct_open and not any(w in low for w in ("сайт", "истори", "ютуб", "youtube", "вкладк", "файл", "папк", "экран", "сериал", "видео")):
+            target_app = m_direct_open.group(1).strip()
+            self.append_text("Вы: ", "user")
+            self.append_text(prompt + "\n\n")
+            self.messages.append({"role": "user", "content": prompt})
+            threading.Thread(target=self._run_verified_direct_tool, args=("open_app", {"name": target_app}), daemon=True).start()
+            return
+
+        m_direct_close = re.match(r"^(?:закрой|закрыть)\s+(?:приложение\s+|программу\s+)?([а-яa-z0-9\s._-]{2,35})$", low)
+        if m_direct_close and "вкладк" not in low:
+            target_app = m_direct_close.group(1).strip()
+            self.append_text("Вы: ", "user")
+            self.append_text(prompt + "\n\n")
+            self.messages.append({"role": "user", "content": prompt})
+            threading.Thread(target=self._run_verified_direct_tool, args=("close_app", {"name": target_app}), daemon=True).start()
+            return
+
         if self.is_generating:
             return
 
@@ -1606,23 +1721,63 @@ class LocalAIApp:
         self.send_btn.config(state=tk.DISABLED, text="Думаю...")
         threading.Thread(target=self.query_ollama, daemon=True).start()
 
+    def _run_verified_direct_tool(self, tool_name: str, tool_args: dict):
+        res = self.execute_tool(tool_name, tool_args)
+        self.messages.append({"role": "assistant", "content": res})
+        self.save_history()
+        self.enqueue_speech(res)
+
+    def _extract_inline_tool_calls(self, text: str):
+        """Catch inline '[tool_name {...}]' or '<tool_call>{...}</tool_call>' emitted in text by Qwen."""
+        valid_names = {t["function"]["name"] for t in AGENT_TOOLS}
+        extracted = []
+        cleaned = text
+
+        # Pattern 1: [tool_name {"arg": ...}] or [tool_name]
+        pattern_bracket = re.compile(r"\[\s*([a-z_]{3,35})(?:\s+(\{.*?\}))?\s*\]", re.IGNORECASE | re.DOTALL)
+        for m in list(pattern_bracket.finditer(cleaned)):
+            tname = m.group(1).lower()
+            raw_json = m.group(2)
+            if tname in valid_names:
+                args = {}
+                if raw_json:
+                    try:
+                        args = json.loads(raw_json)
+                    except Exception:
+                        args = {}
+                extracted.append({"function": {"name": tname, "arguments": args}})
+                cleaned = cleaned.replace(m.group(0), "")
+
+        # Pattern 2: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
+        pattern_xml = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.IGNORECASE | re.DOTALL)
+        for m in list(pattern_xml.finditer(cleaned)):
+            try:
+                obj = json.loads(m.group(1))
+                tname = str(obj.get("name", "")).lower()
+                if tname in valid_names:
+                    extracted.append({"function": {"name": tname, "arguments": obj.get("arguments", {})}})
+                    cleaned = cleaned.replace(m.group(0), "")
+            except Exception:
+                pass
+
+        return extracted, cleaned.strip()
+
     def query_ollama(self):
         try:
             sys_prompt = self.build_system_prompt()
             working_msgs = [{"role": "system", "content": sys_prompt}] + list(self.messages[-12:])
 
-            # Up to 3 agentic tool steps (e.g. inspect_screen -> click_on_screen -> spoken confirmation)
             for _step in range(3):
                 payload = json.dumps({
                     "model": self.active_model,
                     "messages": working_msgs,
                     "tools": AGENT_TOOLS,
-                    "stream": True,
+                    "stream": False,
                     "keep_alive": "24h",
                     "options": {
                         "num_ctx": 2048,
-                        "num_predict": 220,
-                        "temperature": 0.25,
+                        "num_predict": 200,
+                        "temperature": 0.2,
                         "repeat_penalty": 1.18,
                     },
                 }).encode("utf-8")
@@ -1634,53 +1789,34 @@ class LocalAIApp:
                     method="POST",
                 )
 
-                full_reply = []
-                tool_calls = []
-                tts_buf = ""
-                printed_header = False
-
                 with urllib.request.urlopen(req, timeout=90) as resp:
-                    for raw_line in resp:
-                        if not raw_line or self.closing:
-                            continue
-                        data = json.loads(raw_line.decode("utf-8"))
-                        msg_obj = data.get("message", {})
-                        if msg_obj.get("tool_calls"):
-                            tool_calls.extend(msg_obj["tool_calls"])
-                        chunk = msg_obj.get("content", "")
-                        if chunk:
-                            if not printed_header:
-                                printed_header = True
-                                self.ui(lambda: self.append_text("ИИ: ", "ai"))
-                            full_reply.append(chunk)
-                            self.ui(lambda c=chunk: self.append_text(c))
-                            # Sentence-by-sentence streaming to offline Piper TTS for instant voice start!
-                            tts_buf += chunk
-                            parts = re.split(r"(?<=[.!?])\s+|\n+", tts_buf)
-                            if len(parts) > 1:
-                                for sent in parts[:-1]:
-                                    if sent.strip():
-                                        self.enqueue_speech(sent)
-                                tts_buf = parts[-1]
-                        if data.get("done"):
-                            break
+                    data = json.loads(resp.read().decode("utf-8"))
 
-                reply_text = "".join(full_reply).strip()
-                if printed_header:
-                    self.ui(lambda: self.append_text("\n\n"))
-                if tts_buf.strip():
-                    self.enqueue_speech(tts_buf)
+                if self.closing:
+                    break
+
+                msg_obj = data.get("message", {})
+                tool_calls = list(msg_obj.get("tool_calls") or [])
+                raw_reply = str(msg_obj.get("content") or "").strip()
+
+                # Also catch any inline '[open_app {"name": ...}]' text calls and strip them from text!
+                inline_calls, reply_text = self._extract_inline_tool_calls(raw_reply)
+                tool_calls.extend(inline_calls)
 
                 if not tool_calls:
                     if reply_text:
+                        self.ui(lambda r=reply_text: (self.append_text("ИИ: ", "ai"), self.append_text(r + "\n\n")))
                         self.messages.append({"role": "assistant", "content": reply_text})
                         self.save_history()
+                        for sent in re.split(r"(?<=[.!?])\s+|\n+", reply_text):
+                            if sent.strip():
+                                self.enqueue_speech(sent.strip())
                     break
 
-                # Execute native tool calls
-                working_msgs.append({"role": "assistant", "content": reply_text, "tool_calls": tool_calls})
+                # Execute tools FIRST and speak ONLY verified ground-truth results (critical for blind users!)
+                working_msgs.append({"role": "assistant", "content": "", "tool_calls": tool_calls})
                 needs_followup_llm = False
-                last_tool_msg = ""
+                verified_results = []
                 for tc in tool_calls:
                     fn_info = tc.get("function", {})
                     fn_name = fn_info.get("name", "")
@@ -1691,18 +1827,17 @@ class LocalAIApp:
                         except Exception:
                             fn_args = {}
                     tool_result = self.execute_tool(fn_name, fn_args)
-                    last_tool_msg = tool_result
+                    verified_results.append(tool_result.split("\n")[0])
                     working_msgs.append({"role": "tool", "content": tool_result})
                     if fn_name in ("search_web_answer", "inspect_screen") or "не найден" in tool_result.lower():
                         needs_followup_llm = True
 
-                # Fast path: if simple action succeeded (open app, volume, fullscreen, etc.), speak confirmation directly without extra LLM delay!
                 if not needs_followup_llm:
-                    if not reply_text and last_tool_msg:
-                        short_spoken = last_tool_msg.split("\n")[0]
-                        self.messages.append({"role": "assistant", "content": short_spoken})
+                    spoken_truth = " ".join(verified_results).strip()
+                    if spoken_truth:
+                        self.messages.append({"role": "assistant", "content": spoken_truth})
                         self.save_history()
-                        self.enqueue_speech(short_spoken)
+                        self.enqueue_speech(spoken_truth)
                     break
 
         except Exception as exc:
@@ -1832,7 +1967,9 @@ class LocalAIApp:
         return self.piper_voices[voice_path]
 
     def speak_text(self, text: str):
-        clean = re.sub(r"\[[A-Z_]+:?.*?\]", "", text)
+        clean = re.sub(r"\[\s*[a-zA-Z_]+(?:\s+\{.*?\})?\s*\]", "", text, flags=re.DOTALL)
+        clean = re.sub(r"<tool_call>.*?</tool_call>", "", clean, flags=re.DOTALL)
+        clean = re.sub(r"\{[^{}]*\"(?:name|arguments|mode)\"[^{}]*\}", "", clean)
         clean = re.sub(r"https?://\S+", "", clean)
         clean = re.sub(r"[*_`#~<>]", "", clean).strip()
         if not clean or not self._tts_on:
@@ -1861,27 +1998,35 @@ class LocalAIApp:
                     if self.tts_abort or self.closing:
                         sd.stop()
                         break
-                    time.sleep(0.05)
+                    time.sleep(0.04)
         except Exception as exc:
             self.ui(lambda e=exc: self.append_text(f"[Ошибка голоса: {e}]\n", "system"))
         finally:
+            self.mute_mic_until = time.time() + 0.45
             self.recent_spoken.append((time.time(), clean.lower()))
             self.is_speaking = False
 
     def _is_own_echo(self, heard: str) -> bool:
         now = time.time()
-        active_spoken = [txt for ts, txt in self.recent_spoken if self.is_speaking or (now - ts < 2.2)]
+        active_spoken = [txt for ts, txt in self.recent_spoken if self.is_speaking or (now - ts < 3.0)]
         if not active_spoken:
             return False
-        heard_words = [w for w in re.findall(r"\w+", heard.lower()) if len(w) > 2]
+        heard_low = heard.lower().strip()
+        heard_words = [w for w in re.findall(r"\w+", heard_low) if len(w) > 2]
         if not heard_words:
             return True
         combined_spoken = " ".join(active_spoken)
         spoken_words = set(re.findall(r"\w+", combined_spoken))
         overlap = sum(1 for w in heard_words if w in spoken_words)
-        return (overlap / len(heard_words)) >= 0.45
+        if (overlap / len(heard_words)) >= 0.42:
+            return True
+        # Fuzzy match against each recently spoken phrase (catches distorted speaker echo!)
+        for sp in active_spoken:
+            if difflib.SequenceMatcher(None, heard_low, sp).ratio() >= 0.52:
+                return True
+        return False
 
-    # ---------------- Offline Whisper Microphone Loop ----------------
+    # ---------------- Offline Whisper Microphone Loop (with Instant Barge-In) ----------------
 
     def _is_hallucination(self, text: str) -> bool:
         low = text.lower().strip(" .!?,;-")
@@ -1889,14 +2034,16 @@ class LocalAIApp:
             return True
         return any(h in low for h in WHISPER_HALLUCINATIONS)
 
-    def _record_until_silence(self, max_seconds=18, silence_limit=1.4, threshold=0.009):
+    def _record_until_silence(self, max_seconds=18, silence_limit=1.25, threshold=0.010):
         fs = 16000
-        block_sec = 0.25
+        block_sec = 0.12
         block_samples = int(fs * block_sec)
-        preroll = collections.deque(maxlen=3)  # 0.75s pre-roll so first syllable is never cut off!
+        preroll = collections.deque(maxlen=5)  # 0.60s pre-roll so first letter is never clipped
         speech_chunks = []
         silent_time = 0.0
         heard_speech = False
+        barge_hits = 0
+        bleed_rms = 0.018
         max_blocks = int(max_seconds / block_sec)
 
         with sd.InputStream(samplerate=fs, channels=1, dtype="float32", blocksize=block_samples) as stream:
@@ -1905,18 +2052,45 @@ class LocalAIApp:
                     return None
                 data, _ = stream.read(block_samples)
                 block_np = np.squeeze(data).copy()
-                # Raise threshold slightly while speaker is playing so quiet speaker bleed doesn't trigger recording
-                eff_threshold = threshold * 1.8 if self.is_speaking else threshold
                 peak = float(np.max(np.abs(block_np)))
+                rms = float(np.sqrt(np.mean(block_np * block_np)))
+
+                # STATE 1: Alexa is currently speaking -> discard speaker bleed, listen ONLY for louder user barge-in!
+                if self.is_speaking:
+                    barge_gate_rms = max(0.038, min(0.11, bleed_rms * 2.25))
+                    if rms > barge_gate_rms and peak > 0.095:
+                        barge_hits += 1
+                        preroll.append(block_np)
+                        if barge_hits >= 2:  # 0.24s of loud user voice -> CUT HER SPEECH IMMEDIATELY!
+                            self.stop_speaking()
+                            self.mute_mic_until = 0.0
+                            heard_speech = True
+                            speech_chunks.extend(preroll)
+                            silent_time = 0.0
+                            barge_hits = 0
+                    else:
+                        barge_hits = 0
+                        # Track steady speaker bleed level
+                        if 0.004 < rms < 0.075:
+                            bleed_rms = bleed_rms * 0.85 + rms * 0.15
+                        preroll.clear()
+                    continue
+
+                # STATE 2: Room reverb tail (0.45s right after natural end of speech) -> flush echo
+                if not heard_speech and time.time() < self.mute_mic_until:
+                    preroll.clear()
+                    continue
+
+                # STATE 3: Normal clean listening
                 if not heard_speech:
                     preroll.append(block_np)
-                    if peak >= eff_threshold:
+                    if peak >= threshold:
                         heard_speech = True
                         speech_chunks.extend(preroll)
                         silent_time = 0.0
                 else:
                     speech_chunks.append(block_np)
-                    if peak >= eff_threshold:
+                    if peak >= threshold * 0.9:
                         silent_time = 0.0
                     else:
                         silent_time += block_sec
