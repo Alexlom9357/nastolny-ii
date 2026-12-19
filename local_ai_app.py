@@ -570,6 +570,21 @@ class LocalAIApp:
         self.append_text("Вы: ", "user")
         self.append_text(prompt + "\n\n")
         self.messages.append({"role": "user", "content": prompt})
+        self.save_history()
+
+        low = prompt.lower()
+        if any(k in low for k in ("управление жестами", "включи жесты", "следи за пальцем", "следи за рукой")):
+            self.execute_agent_actions("[FINGER_MOUSE_ON]")
+            return
+        if any(k in low for k in ("выключи жесты", "хватит следить", "останови жесты")):
+            self.execute_agent_actions("[FINGER_MOUSE_OFF]")
+            return
+        if "открой браузер" in low:
+            self.execute_agent_actions('[CMD: start "https://google.com"]')
+            return
+        if "youtube music" in low or "ютуб мьюзик" in low:
+            self.execute_agent_actions('[CMD: start "https://music.youtube.com"]')
+            return
 
         self.is_generating = True
         self.send_btn.config(state=tk.DISABLED, text="Думаю...")
