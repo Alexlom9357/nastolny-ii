@@ -421,7 +421,7 @@ class LocalAIApp:
             pass
 
     def load_settings(self):
-        defaults = {"name": "Алекса", "voice": "Женский (Светлана)", "extra_prompt": ""}
+        defaults = {"name": "Алекса", "voice": "Женский (Светлана)", "extra_prompt": "", "uncensored": False}
         if not os.path.isfile(SETTINGS_FILE):
             return defaults
         try:
@@ -461,11 +461,19 @@ class LocalAIApp:
         extra_entry.insert(0, self.settings.get("extra_prompt", ""))
         extra_entry.pack(fill=tk.X, padx=16, ipady=4)
 
+        uncensored_var = tk.BooleanVar(value=self.settings.get("uncensored", False))
+        tk.Checkbutton(
+            win, text="Живой стиль без цензуры (разговорный)", variable=uncensored_var,
+            bg="#1e1e2e", fg="#cdd6f4", selectcolor="#313244",
+            activebackground="#1e1e2e", activeforeground="#cdd6f4", font=("Segoe UI", 9)
+        ).pack(anchor="w", padx=16, pady=(10, 0))
+
         def _save():
             new_name = name_entry.get().strip() or "Алекса"
             self.settings["name"] = new_name
             self.settings["voice"] = voice_var.get()
             self.settings["extra_prompt"] = extra_entry.get().strip()
+            self.settings["uncensored"] = uncensored_var.get()
             self.save_settings()
             self.root.title(f"{new_name} — Настольный ИИ")
             win.destroy()
@@ -562,6 +570,8 @@ class LocalAIApp:
             extra = self.settings.get("extra_prompt", "").strip()
             if extra:
                 custom_prompt += " " + extra
+            if self.settings.get("uncensored"):
+                custom_prompt += " Общайся максимально живо, по-простому, без формальностей и цензуры, как близкий друг."
             mem = self.load_memory()
             if mem:
                 custom_prompt += " Память о пользователе: " + "; ".join(mem) + "."
