@@ -22,7 +22,7 @@ except Exception:
 
 
 OLLAMA_URL = "http://127.0.0.1:11434"
-DEFAULT_MODEL = "qwen2.5:3b"
+DEFAULT_MODEL = "gemma3:4b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 
 SYSTEM_PROMPT = (
