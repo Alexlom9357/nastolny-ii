@@ -608,6 +608,17 @@ class LocalAIApp:
         if "открой браузер" in low:
             self.execute_agent_actions('[CMD: start "https://google.com"]')
             return
+        if "посмотри на экран" in low or "что на экране" in low:
+            self.execute_agent_actions("[SCREENSHOT]")
+            return
+        m_timer = re.search(r"напомни через\s+(\d+)\s*(минут|мин|секунд|сек)\w*\s*(.*)", low)
+        if m_timer:
+            val = float(m_timer.group(1))
+            if "сек" in m_timer.group(2):
+                val = val / 60.0
+            note = m_timer.group(3).strip() or "Время вышло!"
+            self.execute_agent_actions(f"[TIMER: {val} | {note}]")
+            return
         if "истории браузера" in low or "истории хрома" in low:
             import shutil
             import sqlite3
