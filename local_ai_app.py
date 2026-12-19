@@ -619,11 +619,11 @@ class LocalAIApp:
             note = m_timer.group(3).strip() or "Время вышло!"
             self.execute_agent_actions(f"[TIMER: {val} | {note}]")
             return
-        if "истории браузера" in low or "истории хрома" in low:
+        if "истори" in low and ("браузер" in low or "хром" in low):
             import shutil
             import sqlite3
             import tempfile
-            q = re.sub(r"(?i).*?(истории браузера|истории хрома)\s*", "", prompt).strip()
+            q = re.sub(r"(?i).*?(истори[яию]\s+(браузера|хрома)[,\s]*|найди\s+там\s+|сериал\s+)", "", prompt).strip()
             hist_src = os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\User Data\Default\History")
             if q and os.path.isfile(hist_src):
                 try:
