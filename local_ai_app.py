@@ -28,7 +28,9 @@ SYSTEM_PROMPT = (
     "Тебя зовут Алекс. Ты — локальный голосовой ИИ-помощник для Windows (как Сири или Джарвис). Отвечай кратко и по делу на русском языке. "
     "У тебя есть инструменты:\n"
     "1. Узнать факт, погоду, курс, новости: [SEARCH: поисковый запрос]\n"
-    "2. Открыть программу, сайт, поиск YouTube/Google или управлять ПК: [CMD: команда PowerShell]\n"
+    "2. Открыть любую установленную программу или игру по названию: [OPEN: название_программы]\n"
+    "Примеры: [OPEN: Steam], [OPEN: TikTok Live Studio], [OPEN: Telegram], [OPEN: Discord], [OPEN: Chrome]\n"
+    "3. Открыть сайт, поиск YouTube/Google или системную команду PowerShell: [CMD: команда PowerShell]\n"
     "Примеры:\n"
     "- Открыть YouTube поиск: [CMD: start \"https://www.youtube.com/results?search_query=игры\"]\n"
     "- Открыть Google поиск: [CMD: start \"https://www.google.com/search?q=рецепт\"]\n"
@@ -428,6 +430,32 @@ class LocalAIApp:
             self.root.after(0, self.finish_generation)
 
     def execute_agent_actions(self, text: str):
+        for app_name in re.findall(r"\[OPEN:\s*(.+?)\]", text):
+            app_name = app_name.strip().lower()
+            search_dirs = [
+                os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+                os.path.join(os.environ.get("PROGRAMDATA", ""), r"Microsoft\Windows\Start Menu\Programs"),
+                os.path.join(os.path.expanduser("~"), "Desktop"),
+            ]
+            found = None
+            for base in search_dirs:
+                if not os.path.isdir(base):
+                    continue
+                for root_dir, _, files in os.walk(base):
+                    for fn in files:
+                        if fn.lower().endswith((".lnk", ".exe", ".url")) and app_name in fn.lower():
+                            found = os.path.join(root_dir, fn)
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            if found:
+                os.startfile(found)
+                self.root.after(0, lambda f=found: self.append_text(f"[Запущено: {os.path.basename(f)}]\n\n", "system"))
+            else:
+                self.root.after(0, lambda a=app_name: self.append_text(f"[Программа '{a}' не найдена в Пуск/Рабочий стол]\n\n", "system"))
+
         for cmd in re.findall(r"\[CMD:\s*(.+?)\]", text):
             cmd = cmd.strip()
             try:
