@@ -599,7 +599,6 @@ class LocalAIApp:
         )
 
         full_reply = []
-        tts_buf = ""
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
                 for raw_line in resp:
@@ -610,19 +609,11 @@ class LocalAIApp:
                     if chunk:
                         full_reply.append(chunk)
                         self.root.after(0, lambda c=chunk: self.append_text(c))
-                        if self.tts_enabled.get() and VOICE_AVAILABLE:
-                            tts_buf += chunk
-                            parts = re.split(r"(?<=[.!?])\s+|\n+", tts_buf)
-                            if len(parts) > 1:
-                                for sent in parts[:-1]:
-                                    if sent.strip():
-                                        self.tts_queue.put(sent)
-                                tts_buf = parts[-1]
                     if data.get("done"):
                         break
-            if self.tts_enabled.get() and VOICE_AVAILABLE and tts_buf.strip():
-                self.tts_queue.put(tts_buf)
             reply_text = "".join(full_reply)
+            if self.tts_enabled.get() and VOICE_AVAILABLE and reply_text.strip():
+                self.tts_queue.put(reply_text)
             self.messages.append({"role": "assistant", "content": reply_text})
             self.save_history()
             self.root.after(0, lambda: self.append_text("\n\n"))
@@ -774,7 +765,8 @@ class LocalAIApp:
         clean = re.sub(r"\[CMD:.*?\]", "", text)
         clean = re.sub(r"\[OPEN:.*?\]", "", clean)
         clean = re.sub(r"\[SEARCH:.*?\]", "", clean)
-        clean = re.sub(r"\[WRITE_FILE:.*?\[/WRITE_FILE\]", "", clean, flags=re.DOTALL).strip()
+        clean = re.sub(r"\[WRITE_FILE:.*?\[/WRITE_FILE\]", "", clean, flags=re.DOTALL)
+        clean = re.sub(r"[*_`#]", "", clean).strip()
         if not clean:
             return
         self.is_speaking = True
