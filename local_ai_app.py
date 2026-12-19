@@ -777,7 +777,7 @@ class LocalAIApp:
             "дискорд": "discord", "хром": "chrome", "браузер": "chrome",
             "блокнот": "notepad", "калькулятор": "calc",
         }
-        for app_name in re.findall(r"\[OPEN:\s*(.+?)\]", text):
+        for app_name in re.findall(r"\[I?OPEN:\s*(.+?)\]", text, re.IGNORECASE):
             app_name = app_name.strip().lower()
             app_name = aliases.get(app_name, app_name)
             search_dirs = [
