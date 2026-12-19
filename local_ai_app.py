@@ -25,6 +25,13 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "gemma3:4b"
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 
+MOODS = {
+    "Дружелюбная": {"prompt": "Ты в тёплом, дружелюбном настроении.", "rate": "+8%", "pitch": "+0Hz"},
+    "Весёлая": {"prompt": "Ты в очень весёлом, бодром настроении, любишь шутить.", "rate": "+15%", "pitch": "+6Hz"},
+    "Саркастичная": {"prompt": "Ты в лёгком саркастичном настроении, отвечаешь с иронией и остроумием.", "rate": "+0%", "pitch": "-4Hz"},
+    "Задумчивая": {"prompt": "Ты в спокойном, задумчивом, философском настроении.", "rate": "-6%", "pitch": "-3Hz"},
+}
+
 SYSTEM_PROMPT = (
     "Тебя зовут Алекса. Ты — умная, дружелюбная и эрудированная голосовая ИИ-собеседница и помощница для Windows. "
     "Ты отлично разбираешься в науке, философии, технологиях, психологии, истории и повседневной жизни. "
@@ -116,6 +123,17 @@ class LocalAIApp:
             font=("Segoe UI", 10, "bold"),
         )
         self.status_label.pack(side=tk.LEFT)
+
+        self.mood_var = tk.StringVar(value="Дружелюбная")
+        mood_menu = ttk.Combobox(
+            top_frame,
+            textvariable=self.mood_var,
+            values=list(MOODS.keys()),
+            state="readonly",
+            width=14,
+            font=("Segoe UI", 9),
+        )
+        mood_menu.pack(side=tk.LEFT, padx=(10, 0))
 
         clear_btn = tk.Button(
             top_frame,
@@ -411,9 +429,13 @@ class LocalAIApp:
 
     def query_ollama(self):
         self.root.after(0, lambda: self.append_text("ИИ: ", "ai"))
+        mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
+        msgs = list(self.messages)
+        if msgs and msgs[0].get("role") == "system":
+            msgs[0] = {"role": "system", "content": SYSTEM_PROMPT + " " + mood_cfg["prompt"]}
         payload = json.dumps({
             "model": DEFAULT_MODEL,
-            "messages": self.messages,
+            "messages": msgs,
             "stream": True,
             "keep_alive": "60m",
             "options": {"num_ctx": 1536},
@@ -570,8 +592,15 @@ class LocalAIApp:
             with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
                 tmp_mp3 = tf.name
 
+            mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
+
             async def _gen():
-                comm = edge_tts.Communicate(clean, "ru-RU-SvetlanaNeural", rate="+8%")
+                comm = edge_tts.Communicate(
+                    clean,
+                    "ru-RU-SvetlanaNeural",
+                    rate=mood_cfg["rate"],
+                    pitch=mood_cfg["pitch"],
+                )
                 await comm.save(tmp_mp3)
 
             asyncio.run(_gen())
