@@ -95,7 +95,7 @@ class LocalAIApp:
         self.whisper_model = None
         self.tts_enabled = tk.BooleanVar(value=True)
         self.wake_enabled = tk.BooleanVar(value=True)
-        self.no_wake_word = tk.BooleanVar(value=False)
+        self.no_wake_word = tk.BooleanVar(value=True)
 
         # Top bar
         top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
