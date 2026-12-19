@@ -626,7 +626,18 @@ class LocalAIApp:
             pyautogui.hotkey("ctrl", "w")
             self.append_text("[Закрыла вкладку]\n\n", "system")
             return
-        if "закрой окно" in low:
+        if "закрой " in low:
+            close_map = {
+                "хром": "chrome.exe", "chrome": "chrome.exe", "браузер": "chrome.exe",
+                "стим": "steam.exe", "steam": "steam.exe",
+                "телеграм": "Telegram.exe", "telegram": "Telegram.exe",
+                "дискорд": "Discord.exe", "discord": "Discord.exe",
+                "блокнот": "notepad.exe", "калькулятор": "CalculatorApp.exe",
+            }
+            for k, proc in close_map.items():
+                if k in low:
+                    self.execute_agent_actions(f"[CMD: taskkill /f /im {proc}]")
+                    return
             import pyautogui
             pyautogui.hotkey("alt", "f4")
             self.append_text("[Закрыла окно]\n\n", "system")
@@ -682,7 +693,7 @@ class LocalAIApp:
             "messages": msgs,
             "stream": True,
             "keep_alive": "60m",
-            "options": {"num_ctx": 1536},
+            "options": {"num_ctx": 1536, "repeat_penalty": 1.2, "num_predict": 250},
         }).encode("utf-8")
 
         req = urllib.request.Request(
