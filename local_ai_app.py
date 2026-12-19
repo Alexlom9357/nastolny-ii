@@ -703,11 +703,13 @@ class LocalAIApp:
             return
         if "громче" in low:
             import pyautogui
+            pyautogui.FAILSAFE = False
             pyautogui.press("volumeup", presses=5)
             self.append_text("[Сделала громче]\n\n", "system")
             return
         if "тише" in low:
             import pyautogui
+            pyautogui.FAILSAFE = False
             pyautogui.press("volumedown", presses=5)
             self.append_text("[Сделала тише]\n\n", "system")
             return
