@@ -5,6 +5,12 @@ import os
 import queue
 import re
 import subprocess
+import sys
+
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
 import threading
 import time
 import tkinter as tk
