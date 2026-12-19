@@ -746,17 +746,18 @@ class LocalAIApp:
             except Exception as exc:
                 self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка ввода: {e}]\n\n", "system"))
 
-        if "[FINGER_MOUSE_ON]" in text:
+        upper_text = text.upper()
+        if "[FINGER_MOUSE_ON]" in upper_text:
             if not self.finger_tracking:
                 self.finger_tracking = True
                 self.root.after(0, lambda: self.append_text("[Слежение за пальцем включено]\n\n", "system"))
                 threading.Thread(target=self._finger_mouse_loop, daemon=True).start()
 
-        if "[FINGER_MOUSE_OFF]" in text:
+        if "[FINGER_MOUSE_OFF]" in upper_text:
             self.finger_tracking = False
             self.root.after(0, lambda: self.append_text("[Слежение за пальцем выключено]\n\n", "system"))
 
-        if "[SCREENSHOT]" in text:
+        if "[SCREENSHOT]" in upper_text:
             try:
                 import pyautogui
                 img = pyautogui.screenshot()
