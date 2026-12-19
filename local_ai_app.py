@@ -572,17 +572,25 @@ class LocalAIApp:
         self.messages.append({"role": "user", "content": prompt})
         self.save_history()
 
+        if VOICE_AVAILABLE:
+            try:
+                sd.stop()
+                while not self.tts_queue.empty():
+                    self.tts_queue.get_nowait()
+                    self.tts_queue.task_done()
+            except Exception:
+                pass
         low = prompt.lower()
         if "ручное управление" in low:
             self.wake_enabled.set(False)
             self.execute_agent_actions("[FINGER_MOUSE_OFF]")
             self.append_text("[Режим: Ручное управление (голос и жесты отключены)]\n\n", "system")
             return
-        if any(k in low for k in ("выключи управление голосом", "отключи управление голосом", "выключи голос", "отключи голос")):
+        if any(k in low for k in ("выключи управление голосом", "отключи управление голосом", "выключи голосовое управление", "отключи голосовое управление", "выключи голос", "отключи голос")):
             self.wake_enabled.set(False)
             self.append_text("[Голосовое управление выключено]\n\n", "system")
             return
-        if any(k in low for k in ("полное управление голосом", "включи управление голосом", "управление голосом")):
+        if any(k in low for k in ("полное управление голосом", "включи управление голосом", "управление голосом", "голосовое управление")):
             self.execute_agent_actions("[FINGER_MOUSE_OFF]")
             self.no_wake_word.set(True)
             if not self.wake_enabled.get():
