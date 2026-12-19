@@ -830,11 +830,11 @@ class LocalAIApp:
                         smooth_y = smooth_y * 0.88 + ty * 0.12
                         pyautogui.moveTo(int(smooth_x), int(smooth_y), _pause=False)
 
-                    pinch_drag = math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) < 0.032
-                    if pinch_drag and not dragging:
+                    pinch_dist = math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y)
+                    if not dragging and pinch_dist < 0.040:
                         pyautogui.mouseDown(_pause=False)
                         dragging = True
-                    elif not pinch_drag and dragging:
+                    elif dragging and pinch_dist > 0.065:
                         pyautogui.mouseUp(_pause=False)
                         dragging = False
 
