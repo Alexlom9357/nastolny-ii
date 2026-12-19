@@ -801,14 +801,8 @@ class LocalAIApp:
                     os.remove(tmp_mp3)
                 except Exception:
                     pass
-        except Exception:
-            try:
-                engine = pyttsx3.init()
-                engine.setProperty("rate", 175)
-                engine.say(clean)
-                engine.runAndWait()
-            except Exception:
-                pass
+        except Exception as exc:
+            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса edge-tts: {e}]\n", "system"))
         finally:
             self.is_speaking = False
         self.tts_queue = queue.Queue()
