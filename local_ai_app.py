@@ -57,7 +57,7 @@ SYSTEM_PROMPT = (
     "1. Узнать факт, погоду, курс, новости: [SEARCH: поисковый запрос]\n"
     "2. Открыть любую установленную программу или игру по названию: [OPEN: название_программы]\n"
     "Примеры: [OPEN: Steam], [OPEN: TikTok Live Studio], [OPEN: Telegram], [OPEN: Discord], [OPEN: Chrome]\n"
-    "3. Открыть сайт, поиск YouTube/Google или системную команду PowerShell: [CMD: команда PowerShell]\n"
+    "3. Открыть сайт (YouTube, YouTube Music, Google), поиск или системную команду PowerShell: [CMD: start \"https://music.youtube.com\"]\n"
     "4. Посмотреть на экран пользователя (сделать скриншот): [SCREENSHOT]\n"
     "5. Поставить таймер/напоминание: [TIMER: минуты | текст напоминания]\n"
     "6. Запомнить важный факт о пользователе навсегда: [REMEMBER: факт]\n"
@@ -866,6 +866,7 @@ class LocalAIApp:
         except Exception as exc:
             self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса: {e}]\n", "system"))
         finally:
+            time.sleep(0.6)
             self.is_speaking = False
         self.finger_tracking = False
         self.tts_queue = queue.Queue()
