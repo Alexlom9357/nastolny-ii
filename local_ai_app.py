@@ -768,47 +768,31 @@ class LocalAIApp:
         clean = re.sub(r"\[CMD:.*?\]", "", text)
         clean = re.sub(r"\[OPEN:.*?\]", "", clean)
         clean = re.sub(r"\[SEARCH:.*?\]", "", clean)
+        clean = re.sub(r"\[REMEMBER:.*?\]", "", clean)
+        clean = re.sub(r"\[TIMER:.*?\]", "", clean)
+        clean = re.sub(r"\[TYPE:.*?\]", "", clean)
+        clean = re.sub(r"\[SCREENSHOT\]", "", clean)
         clean = re.sub(r"\[WRITE_FILE:.*?\[/WRITE_FILE\]", "", clean, flags=re.DOTALL)
         clean = re.sub(r"[*_`#]", "", clean).strip()
         if not clean:
             return
         self.is_speaking = True
         try:
-            import asyncio
-            import tempfile
-            import av
-            import edge_tts
-
-            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-                tmp_mp3 = tf.name
-
-            mood_cfg = MOODS.get(self.mood_var.get(), MOODS["Дружелюбная"])
-            voice_id = VOICES.get(self.settings.get("voice", "Женский (Светлана)"), "ru-RU-SvetlanaNeural")
-
-            async def _gen():
-                comm = edge_tts.Communicate(clean, voice_id, rate=mood_cfg["rate"])
-                await comm.save(tmp_mp3)
-
-            asyncio.run(_gen())
-            try:
-                with av.open(tmp_mp3) as container:
-                    stream = container.streams.audio[0]
-                    resampler = av.AudioResampler(format="flt", layout="mono", rate=24000)
-                    frames = []
-                    for frame in container.decode(stream):
-                        for rf in resampler.resample(frame):
-                            frames.append(rf.to_ndarray().flatten())
-                if frames:
-                    audio = np.concatenate(frames)
-                    sd.play(audio, samplerate=24000)
-                    sd.wait()
-            finally:
-                try:
-                    os.remove(tmp_mp3)
-                except Exception:
-                    pass
+            import torch
+            if self.silero_model is None:
+                self.silero_model, _ = torch.hub.load(
+                    repo_or_dir="snakers4/silero-models",
+                    model="silero_tts",
+                    language="ru",
+                    speaker="v4_ru",
+                    trust_repo=True,
+                )
+            speaker = VOICES.get(self.settings.get("voice", "Женский (Ксения)"), "xenia")
+            audio = self.silero_model.apply_tts(text=clean, speaker=speaker, sample_rate=48000)
+            sd.play(audio.numpy(), samplerate=48000)
+            sd.wait()
         except Exception as exc:
-            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса edge-tts: {e}]\n", "system"))
+            self.root.after(0, lambda e=exc: self.append_text(f"[Ошибка голоса Silero: {e}]\n", "system"))
         finally:
             self.is_speaking = False
         self.tts_queue = queue.Queue()
