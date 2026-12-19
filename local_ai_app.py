@@ -608,7 +608,29 @@ class LocalAIApp:
         if "открой браузер" in low:
             self.execute_agent_actions('[CMD: start "https://google.com"]')
             return
-        if "youtube music" in low or "ютуб мьюзик" in low:
+        if "истории браузера" in low or "истории хрома" in low:
+            import shutil
+            import sqlite3
+            import tempfile
+            q = re.sub(r"(?i).*?(истории браузера|истории хрома)\s*", "", prompt).strip()
+            hist_src = os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\User Data\Default\History")
+            if q and os.path.isfile(hist_src):
+                try:
+                    tmp_h = os.path.join(tempfile.gettempdir(), "chrome_hist_copy")
+                    shutil.copy2(hist_src, tmp_h)
+                    conn = sqlite3.connect(tmp_h)
+                    cur = conn.cursor()
+                    cur.execute("SELECT url, title FROM urls WHERE lower(title) LIKE ? OR lower(url) LIKE ? ORDER BY last_visit_time DESC LIMIT 1", (f"%{q.lower()}%", f"%{q.lower()}%"))
+                    row = cur.fetchone()
+                    conn.close()
+                    if row:
+                        os.startfile(row[0])
+                        self.append_text(f"[Открыла из истории: {row[1]}]\n\n", "system")
+                        return
+                except Exception:
+                    pass
+            self.append_text(f"[В истории Chrome ничего не найдено по запросу: {q}]\n\n", "system")
+            return
             self.execute_agent_actions('[CMD: start "https://music.youtube.com"]')
             return
         if any(k in low for k in ("на весь экран", "полный экран")):
