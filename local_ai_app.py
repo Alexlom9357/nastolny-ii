@@ -615,10 +615,14 @@ class LocalAIApp:
             import pyautogui
             import pygetwindow as gw
             target_win = None
-            if "chrome" in low or "хром" in low or "браузер" in low:
-                wins = gw.getWindowsWithTitle("Chrome")
-                if wins:
-                    target_win = wins[0]
+            words = [w for w in re.split(r"\s+", low) if len(w) > 2 and w not in ("весь", "экран", "полный", "открой", "сделай", "разверни")]
+            for w in gw.getAllWindows():
+                if not w.title or "Настольный ИИ" in w.title:
+                    continue
+                tl = w.title.lower()
+                if any(word in tl for word in words):
+                    target_win = w
+                    break
             if target_win:
                 try:
                     target_win.activate()
@@ -630,7 +634,7 @@ class LocalAIApp:
                 pyautogui.hotkey("alt", "tab")
                 time.sleep(0.2)
             pyautogui.press("f11")
-            self.append_text("[На весь экран (F11)]\n\n", "system")
+            self.append_text("[На весь экран]\n\n", "system")
             return
         if "сверни всё" in low or "свернуть всё" in low:
             import pyautogui
