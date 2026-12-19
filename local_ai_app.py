@@ -541,8 +541,8 @@ class LocalAIApp:
         try:
             import asyncio
             import tempfile
+            import av
             import edge_tts
-            import pygame
 
             tmp_mp3 = os.path.join(tempfile.gettempdir(), "alex_tts.mp3")
 
@@ -551,13 +551,14 @@ class LocalAIApp:
                 await comm.save(tmp_mp3)
 
             asyncio.run(_gen())
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-            pygame.mixer.music.load(tmp_mp3)
-            pygame.mixer.music.play()
-            while pygame.mixer.music.get_busy():
-                time.sleep(0.1)
-            pygame.mixer.music.unload()
+            with av.open(tmp_mp3) as container:
+                stream = container.streams.audio[0]
+                sr = stream.rate
+                frames = [f.to_ndarray() for f in container.decode(stream)]
+            if frames:
+                audio = np.concatenate(frames, axis=1).T
+                sd.play(audio, samplerate=sr)
+                sd.wait()
         except Exception:
             try:
                 engine = pyttsx3.init()
