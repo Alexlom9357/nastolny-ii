@@ -643,7 +643,7 @@ class LocalAIApp:
             if self.whisper_model is None:
                 self.root.after(0, lambda: self.voice_btn.config(text="⏳ Загрузка Whisper..."))
                 self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
-            segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True)
+            segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True, initial_prompt="Алекса, привет, открой")
             text = " ".join(seg.text.strip() for seg in segments).strip()
             if text:
                 self.root.after(0, lambda t=text: self._send_voice_text(t))
@@ -688,7 +688,7 @@ class LocalAIApp:
                     break
                 if audio_np is None:
                     continue
-                segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True)
+                segments, _ = self.whisper_model.transcribe(audio_np, language="ru", beam_size=1, vad_filter=True, initial_prompt="Алекса, привет, открой")
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 lower = text.lower()
                 if self.no_wake_word.get():
