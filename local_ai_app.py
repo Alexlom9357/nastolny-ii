@@ -526,17 +526,39 @@ class LocalAIApp:
     def speak_text(self, text: str):
         clean = re.sub(r"\[CMD:.*?\]", "", text)
         clean = re.sub(r"\[OPEN:.*?\]", "", clean)
+        clean = re.sub(r"\[SEARCH:.*?\]", "", clean)
         clean = re.sub(r"\[WRITE_FILE:.*?\[/WRITE_FILE\]", "", clean, flags=re.DOTALL).strip()
         if not clean:
             return
         self.is_speaking = True
         try:
-            engine = pyttsx3.init()
-            engine.setProperty("rate", 175)
-            engine.say(clean)
-            engine.runAndWait()
+            import asyncio
+            import tempfile
+            import edge_tts
+            import pygame
+
+            tmp_mp3 = os.path.join(tempfile.gettempdir(), "alex_tts.mp3")
+
+            async def _gen():
+                comm = edge_tts.Communicate(clean, "ru-RU-DmitryNeural")
+                await comm.save(tmp_mp3)
+
+            asyncio.run(_gen())
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            pygame.mixer.music.load(tmp_mp3)
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                time.sleep(0.1)
+            pygame.mixer.music.unload()
         except Exception:
-            pass
+            try:
+                engine = pyttsx3.init()
+                engine.setProperty("rate", 175)
+                engine.say(clean)
+                engine.runAndWait()
+            except Exception:
+                pass
         finally:
             self.is_speaking = False
 
