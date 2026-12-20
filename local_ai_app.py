@@ -114,11 +114,15 @@ WHISPER_HALLUCINATIONS = (
     "субтитры сделал",
     "субтитры создавал",
     "редактор субтитров",
+    "субтитры подготовил",
     "корректор а.егорова",
+    "закурдаева",
     "продолжение следует",
     "dimatorzok",
     "спасибо за просмотр",
+    "спасибо за внимание",
     "подписывайтесь на канал",
+    "ставьте лайки",
 )
 
 _RU_TO_EN_MAP = {
@@ -2462,7 +2466,7 @@ class LocalAIApp:
             return True
         return any(h in low for h in WHISPER_HALLUCINATIONS)
 
-    def _record_until_silence(self, max_seconds=18, silence_limit=1.15, threshold=0.010):
+    def _record_until_silence(self, max_seconds=18, silence_limit=1.15, threshold=0.014):
         fs = 16000
         block_sec = 0.08  # 80ms frame -> 2 frames = 0.16s instant barge-in!
         block_samples = int(fs * block_sec)
@@ -2470,6 +2474,7 @@ class LocalAIApp:
         speech_chunks = []
         silent_time = 0.0
         heard_speech = False
+        active_voice_frames = 0
         barge_hits = 0
         bleed_rms = 0.006
         was_speaking = False
@@ -2505,6 +2510,7 @@ class LocalAIApp:
                             self.stop_speaking()
                             self.mute_mic_until = 0.0
                             heard_speech = True
+                            active_voice_frames = 2
                             speech_chunks.extend(preroll)
                             silent_time = 0.0
                             barge_hits = 0
@@ -2522,24 +2528,51 @@ class LocalAIApp:
                     preroll.clear()
                     continue
 
-                # STATE 3: Normal clean listening
+                # STATE 3: Normal clean listening (ignore 1-frame mouse/keyboard clicks)
+                is_voice_frame = (peak >= threshold) and (rms >= threshold * 0.28)
                 if not heard_speech:
                     preroll.append(block_np)
-                    if peak >= threshold:
+                    if is_voice_frame:
                         heard_speech = True
+                        active_voice_frames = 1
                         speech_chunks.extend(preroll)
                         silent_time = 0.0
                 else:
                     speech_chunks.append(block_np)
-                    if peak >= threshold * 0.88:
+                    if peak >= threshold * 0.85 and rms >= threshold * 0.24:
+                        active_voice_frames += 1
                         silent_time = 0.0
                     else:
                         silent_time += block_sec
                         if silent_time >= silence_limit:
                             break
-        if not heard_speech or not speech_chunks:
+        # Require at least 3 frames (0.24s) of real human voice energy — rejects mouse clicks & breaths!
+        if not heard_speech or active_voice_frames < 3 or not speech_chunks:
             return None
         return np.concatenate(speech_chunks)
+
+    def _transcribe_clean(self, audio_np) -> str:
+        """Transcribe Russian speech WITHOUT initial_prompt keyword poisoning, filtering low-confidence noise."""
+        wm = self._ensure_whisper()
+        segments, _ = wm.transcribe(
+            audio_np,
+            language="ru",
+            beam_size=1,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 200},
+            condition_on_previous_text=False,
+            no_speech_threshold=0.55,
+        )
+        valid_parts = []
+        for seg in segments:
+            if getattr(seg, "no_speech_prob", 0.0) >= 0.58:
+                continue
+            if getattr(seg, "avg_logprob", 0.0) < -1.05:
+                continue
+            t = seg.text.strip()
+            if t:
+                valid_parts.append(t)
+        return " ".join(valid_parts).strip()
 
     def _ensure_whisper(self):
         if self.whisper_model is None:
@@ -2559,22 +2592,13 @@ class LocalAIApp:
 
     def _record_and_transcribe(self):
         try:
-            audio_np = self._record_until_silence(max_seconds=22, silence_limit=1.4, threshold=0.008)
+            audio_np = self._record_until_silence(max_seconds=22, silence_limit=1.4, threshold=0.012)
             if audio_np is None:
                 self.ui(lambda: self.append_text("[Тишина — речь не услышана]\n\n", "system"))
                 return
             if self.whisper_model is None:
                 self.ui(lambda: self.voice_btn.config(text="⏳ Whisper..."))
-            wm = self._ensure_whisper()
-            name_hint = self.settings.get("name", "Алекса")
-            segments, _ = wm.transcribe(
-                audio_np,
-                language="ru",
-                beam_size=1,
-                vad_filter=True,
-                initial_prompt=f"{name_hint}, привет, открой Google Chrome, выбери окно, напиши в чат, закрой, нажми на экране, громче, тише, стоп.",
-            )
-            text = " ".join(seg.text.strip() for seg in segments).strip()
+            text = self._transcribe_clean(audio_np)
             if text and not self._is_hallucination(text):
                 self.ui(lambda t=text: self.process_user_input(t))
             else:
@@ -2608,20 +2632,13 @@ class LocalAIApp:
                     time.sleep(0.12)
                     continue
                 try:
-                    audio_np = self._record_until_silence(max_seconds=16, silence_limit=1.2, threshold=0.009)
+                    audio_np = self._record_until_silence(max_seconds=16, silence_limit=1.2, threshold=0.014)
                     if not self._wake_on or self.closing:
                         break
                     if audio_np is None:
                         continue
                     name_hint = self.settings.get("name", "Алекса")
-                    segments, _ = self.whisper_model.transcribe(
-                        audio_np,
-                        language="ru",
-                        beam_size=1,
-                        vad_filter=True,
-                        initial_prompt=f"{name_hint}, привет, открой Google Chrome, выбери окно, напиши в чат, закрой, история браузера, управление жестами, стоп.",
-                    )
-                    text = " ".join(seg.text.strip() for seg in segments).strip()
+                    text = self._transcribe_clean(audio_np)
                     if not text or self._is_hallucination(text) or self._is_own_echo(text):
                         continue
 
