@@ -20,6 +20,9 @@ IntentKind = Literal[
     "list_buttons",
     "click_numbered",
     "voice_setting",
+    "sleep",
+    "wake_up",
+    "ask_clarify",
     "remember",
     "confirm",
     "cancel",
@@ -35,6 +38,7 @@ class Utterance:
     started_at: float
     ended_at: float
     during_tts: bool = False
+    from_voice: bool = False
 
 
 @dataclass(frozen=True)

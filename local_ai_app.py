@@ -1,3 +1,4 @@
+import asyncio
 import collections
 import ctypes
 import ctypes.wintypes as wt
@@ -105,21 +106,29 @@ MOODS = {
         "prompt": "Ты в тёплом, заботливом и дружелюбном настроении.",
         "length_scale": 0.91,
         "noise_scale": 0.68,
+        "edge_rate": "+4%",
+        "edge_pitch": "+2Hz",
     },
     "Весёлая": {
         "prompt": "Ты в бодром, жизнерадостном настроении, с лёгким добрым юмором.",
         "length_scale": 0.85,
         "noise_scale": 0.78,
+        "edge_rate": "+11%",
+        "edge_pitch": "+5Hz",
     },
     "Саркастичная": {
         "prompt": "Ты в остроумном, слегка ироничном настроении (как Джарвис), но всегда точно помогаешь.",
         "length_scale": 0.94,
         "noise_scale": 0.66,
+        "edge_rate": "+2%",
+        "edge_pitch": "-2Hz",
     },
     "Задумчивая": {
         "prompt": "Ты в спокойном, вдумчивом, глубоком настроении.",
         "length_scale": 0.98,
         "noise_scale": 0.62,
+        "edge_rate": "-4%",
+        "edge_pitch": "-1Hz",
     },
 }
 
@@ -186,13 +195,14 @@ def translit_ru_to_en(text: str) -> str:
 BASE_SYSTEM_PROMPT = (
     "Тебя зовут {name}. Ты — голосовой ИИ-помощник для Windows с постоянным зрением по экрану и управлением мышкой/клавиатурой, "
     "созданный для полного управления ПК без рук и помощи людям с ограниченными возможностями. "
-    "Отвечай ТОЛЬКО на чистом русском языке. "
+    "Отвечай ТОЛЬКО на чистом русском языке, строго 1–2 короткими живыми предложениями для голоса — "
+    "БЕЗ вводных фраз ('Конечно', 'С радостью помогу', 'Безусловно'), БЕЗ списков и БЕЗ markdown-разметки. "
+    "Если в команде не хватает данных (например, 'напиши в телеграм' без текста) — коротко переспроси ('Что написать?'). "
     "СТРОГОЕ ПРАВИЛО: Ты физически НЕ МОЖЕШЬ открыть программу, навести мышку, нажать кнопку или написать в чат обычным текстовым ответом! "
     "Для ЛЮБОГО действия на ПК обязательно вызывай инструмент (tool): "
     "нажать кнопку/элемент на экране -> click_on_screen; подвинуть стрелку мыши/кликнуть -> mouse_control; "
     "написать сообщение в нужный чат/программу -> write_in_chat; открыть/выбрать окно -> open_app или window_and_media_control. "
-    "НИКОГДА не пиши 'Открыла', 'Нажала', 'Отправила', если не вызвала tool, и НИКОГДА не давай инструкций 'нажмите сами'. "
-    "В обычной беседе отвечай живо, коротко и по делу (1-3 предложения)."
+    "НИКОГДА не пиши 'Открыла', 'Нажала', 'Отправила', если не вызвала tool, и НИКОГДА не давай инструкций 'нажмите сами'."
 )
 
 # Compact tool schema (~480 tokens) for <1.5s GPU prompt evaluation on GTX 1080
@@ -503,6 +513,9 @@ class LocalAIApp:
         self.speaking_started_at = 0.0
         self.mute_mic_until = 0.0
         self.learned_speaker_rms = 0.035
+        self.active_dialog_until = 0.0
+        self.sleep_mode = False
+        self.pending_chat_target = None
         self.speech_epoch = 0
         self.gen_epoch = 0
         self.last_target_hwnd = 0
@@ -530,7 +543,7 @@ class LocalAIApp:
 
         self._tts_on = True
         self._wake_on = True
-        self._no_wake_on = bool(self.settings.get("no_wake_word", True))
+        self._no_wake_on = bool(self.settings.get("no_wake_word", False))
         self._vision_on = True
         self._mood = self.settings.get("mood", "Дружелюбная")
 
@@ -1003,7 +1016,7 @@ class LocalAIApp:
             "mood": "Дружелюбная",
             "extra_prompt": "",
             "uncensored": False,
-            "no_wake_word": True,
+            "no_wake_word": False,
             "first_run": True,
         }
         if os.path.isfile(SETTINGS_FILE):
@@ -2530,6 +2543,47 @@ class LocalAIApp:
         "10": 10, "десять": 10, "десятую": 10, "десятый": 10,
     }
 
+    _MEDIA_MARKERS = (
+        "youtube", "netflix", "twitch", "vlc", "mpc", "potplayer", "kmplayer",
+        "kinopoisk", "кинопоиск", "фильм", "сериал", "аниме", "смотреть онлайн",
+    )
+
+    _SILENT_MEDIA_TARGETS = {
+        "pause_play", "right", "left", "volume_up", "volume_down",
+        "mute", "fullscreen", "minimize", "minimize_all",
+    }
+
+    def _is_media_or_fullscreen_active(self) -> bool:
+        """Detect fullscreen video/game (>=98% screen) or active media/movie window to engage quiet Siri wake-only mode."""
+        try:
+            user32 = ctypes.windll.user32
+            fg = int(user32.GetForegroundWindow() or 0)
+            if not fg:
+                return False
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(fg, buf, 256)
+            title = buf.value.strip()
+            if not title or "Настольный ИИ" in title or title in ("Program Manager", "Windows Input Experience"):
+                return False
+            proc = _get_hwnd_process_name(fg)
+            cls_buf = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(fg, cls_buf, 64)
+            if cls_buf.value in ("Progman", "WorkerW", "Shell_TrayWnd"):
+                return False
+
+            low_info = f"{title} {proc}".lower()
+            if any(m in low_info for m in self._MEDIA_MARKERS):
+                return True
+
+            rect = _get_window_rect(fg)
+            if rect and pyautogui is not None:
+                sw, sh = pyautogui.size()
+                if rect[2] >= sw * 0.98 and rect[3] >= sh * 0.98:
+                    return True
+        except Exception:
+            pass
+        return False
+
     def route(self, utt: Utterance) -> Intent:
         """Deterministic Intent Router: maps Utterance -> typed Intent (falling back to source='llm' when needed)."""
         prompt = utt.text.strip()
@@ -2537,7 +2591,15 @@ class LocalAIApp:
         cmd = self._strip_polite_prefix(low)
         is_risky = bool(self._RISKY_RE.search(cmd))
 
-        # 0. Pending risky confirmation gate ("да" / "отмена")
+        # 0a. Sleep / Wake commands ("спи" / "проснись")
+        if cmd in ("проснись", "просыпайся", "хватит спать", "включись"):
+            return Intent(kind="wake_up")
+        if self.sleep_mode:
+            return Intent(kind="sleep", target="ignore")
+        if cmd in ("спи", "усни", "засыпай", "режим сна"):
+            return Intent(kind="sleep", target="enter")
+
+        # 0b. Pending risky confirmation gate ("да" / "отмена")
         if self.pending_risky_intent is not None:
             if cmd in ("да", "подтверждаю", "выполняй", "точно", "давай"):
                 return Intent(kind="confirm")
@@ -2552,7 +2614,22 @@ class LocalAIApp:
 
         # 2. Instant Stop
         if cmd in ("стоп", "тихо", "замолчи", "хватит", "пауза голоса", "заткнись"):
+            self.pending_chat_target = None
             return Intent(kind="stop")
+
+        # 2b. Follow-up answer to Siri clarification ("Что написать?")
+        if self.pending_chat_target is not None:
+            if cmd in ("отмена", "не надо", "ничего"):
+                self.pending_chat_target = None
+                return Intent(kind="cancel")
+            target_app = self.pending_chat_target
+            self.pending_chat_target = None
+            raw_val = prompt
+            send_after = False
+            if re.search(r"\s+и\s+(?:отправь|нажми\s+энтер|нажми\s+enter)$", raw_val, flags=re.IGNORECASE):
+                raw_val = re.sub(r"\s+и\s+(?:отправь|нажми\s+энтер|нажми\s+enter)$", "", raw_val, flags=re.IGNORECASE).strip()
+                send_after = True
+            return Intent(kind="type", target=target_app, text=raw_val, send=send_after, risky=is_risky)
 
         # 3. Instant Voice Settings (no LLM, auto-saves to settings.json)
         if cmd in ("очисти чат", "очистить чат", "очисти историю чата"):
@@ -2614,7 +2691,17 @@ class LocalAIApp:
         if m_focus:
             return Intent(kind="focus_window", target=m_focus.group(1).strip())
 
-        # 8. Targeted chat typing
+        # 8. Targeted chat typing (+ Siri clarification when message text is omitted!)
+        m_empty_chat = re.match(
+            r"^(?:напиши|отправь(?:\s+сообщение)?)(?:\s+в\s+(телеграм[е]?|дискорд[е]?|хром[е]?|браузер[е]?|антигравити|блокнот[е]?|стим[е]?|ватсап[е]?|чат[е]?))?$",
+            cmd,
+        )
+        if m_empty_chat:
+            app_t = (m_empty_chat.group(1) or "").strip()
+            if app_t in ("чат", "чате"):
+                app_t = ""
+            return Intent(kind="ask_clarify", target=app_t, text="Что написать?")
+
         m_chat_app = re.match(
             r"^(?:напиши|отправь(?:\s+сообщение)?)\s+в\s+(телеграм[е]?|дискорд[е]?|хром[е]?|браузер[е]?|антигравити|блокнот[е]?|стим[е]?|ватсап[е]?)\s+(.+)$",
             cmd,
@@ -2637,28 +2724,21 @@ class LocalAIApp:
                 send_after = True
             return Intent(kind="type", text=raw_val, send=send_after, risky=is_risky)
 
-        # 9. Screen click / hover (UIA -> OCR -> Learned)
-        m_click = re.match(r"^(?:нажми|кликни|щёлкни)(?:\s+мышкой)?(?:\s+на|\s+по)?(?:\s+кнопк[уе]|\s+надпис[ьи]|\s+ссылк[уе])?\s+(.+)$", cmd)
-        if m_click and not any(k in cmd for k in ("клавиш", "энтер", "enter", "пробел", "эскейп")):
-            target_btn = m_click.group(1).strip(" \"'«»")
-            if target_btn and target_btn not in ("мышкой", "правой кнопкой", "дважды"):
-                return Intent(kind="click", target=target_btn, risky=is_risky)
-
-        m_hover = re.match(r"^(?:наведи(?:\s+мышку|\s+мышь|\s+стрелку)?\s+на)\s+(.+)$", cmd)
-        if m_hover:
-            return Intent(kind="hover", target=m_hover.group(1).strip(" \"'«»"))
-
-        # 10. Open / close app
-        m_direct_open = re.match(r"^(?:открой|открыть|открывай|запусти|запустить)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+|браузер\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
-        if m_direct_open and not any(w in cmd for w in ("сайт", "истори", "ютуб", "youtube", "вкладк", "файл", "папк", "экран", "сериал", "видео")):
-            return Intent(kind="open_app", target=m_direct_open.group(1).strip())
-
-        m_direct_close = re.match(r"^(?:закрой|закрыть|закрывай)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
-        if m_direct_close and "вкладк" not in cmd:
-            return Intent(kind="close_app", target=m_direct_close.group(1).strip(), risky=is_risky)
-
-        # 11. Quick mouse / window / media reflexes
+        # 9. Quick 1-2 word media, mouse & window reflexes (checked BEFORE generic click/close regexes)
         quick_map = {
+            "пауза": ("window_media", "pause_play"),
+            "продолжи": ("window_media", "pause_play"),
+            "продолжай": ("window_media", "pause_play"),
+            "плей": ("window_media", "pause_play"),
+            "вперёд": ("key", "right"),
+            "вперед": ("key", "right"),
+            "перемотай вперёд": ("key", "right"),
+            "перемотай вперед": ("key", "right"),
+            "назад": ("key", "left"),
+            "перемотай назад": ("key", "left"),
+            "сверни": ("window_media", "minimize"),
+            "сверни окно": ("window_media", "minimize"),
+            "закрой": ("close_app", "окно"),
             "мышь вверх": ("mouse", "move_up"),
             "мышку вверх": ("mouse", "move_up"),
             "мышь вниз": ("mouse", "move_down"),
@@ -2701,13 +2781,59 @@ class LocalAIApp:
             k_type, k_target = quick_map[cmd]
             return Intent(kind=k_type, target=k_target)
 
+        # 10. Screen click / hover (UIA -> OCR -> Learned)
+        m_click = re.match(r"^(?:нажми|кликни|щёлкни)(?:\s+мышкой)?(?:\s+на|\s+по)?(?:\s+кнопк[уе]|\s+надпис[ьи]|\s+ссылк[уе])?\s+(.+)$", cmd)
+        if m_click and not any(k in cmd for k in ("клавиш", "энтер", "enter", "пробел", "эскейп")):
+            target_btn = m_click.group(1).strip(" \"'«»")
+            if target_btn and target_btn not in ("мышкой", "правой кнопкой", "дважды"):
+                return Intent(kind="click", target=target_btn, risky=is_risky)
+
+        m_hover = re.match(r"^(?:наведи(?:\s+мышку|\s+мышь|\s+стрелку)?\s+на)\s+(.+)$", cmd)
+        if m_hover:
+            return Intent(kind="hover", target=m_hover.group(1).strip(" \"'«»"))
+
+        # 11. Open / close app
+        m_direct_open = re.match(r"^(?:открой|открыть|открывай|запусти|запустить)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+|браузер\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
+        if m_direct_open and not any(w in cmd for w in ("сайт", "истори", "ютуб", "youtube", "вкладк", "файл", "папк", "экран", "сериал", "видео")):
+            return Intent(kind="open_app", target=m_direct_open.group(1).strip())
+
+        m_direct_close = re.match(r"^(?:закрой|закрыть|закрывай)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
+        if m_direct_close and "вкладк" not in cmd:
+            return Intent(kind="close_app", target=m_direct_close.group(1).strip(), risky=is_risky)
+
         return Intent(kind="chat", text=prompt, risky=is_risky, source="llm")
 
     def execute(self, it: Intent, confirmed: bool = False) -> ActionResult:
         """Safe Executor: enforces voice confirmation on risky intents and verifies post-action truth."""
+        if it.kind == "wake_up":
+            self.sleep_mode = False
+            self.active_dialog_until = time.time() + 5.5
+            self.ui(lambda: self.status_label.config(text=f"Готова ({self.active_model})", fg="#a6e3a1"))
+            msg = "Я здесь."
+            self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+            return ActionResult(ok=True, spoken=msg)
+
+        if it.kind == "sleep":
+            if it.target == "enter":
+                self.sleep_mode = True
+                self.active_dialog_until = 0.0
+                self.ui(lambda: self.status_label.config(text="😴 Сплю (скажите «проснись»)", fg="#9399b2"))
+                msg = "Засыпаю."
+                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                return ActionResult(ok=True, spoken=msg)
+            return ActionResult(ok=True, spoken="")
+
+        if it.kind == "ask_clarify":
+            self.pending_chat_target = it.target
+            self.active_dialog_until = time.time() + 6.5
+            msg = it.text or "Что написать?"
+            self.ui(lambda m=msg: (self.append_text("ИИ: ", "ai"), self.append_text(m + "\n\n")))
+            return ActionResult(ok=True, spoken=msg)
+
         if it.kind == "cancel":
             self.pending_risky_intent = None
-            msg = "Действие отменено."
+            self.pending_chat_target = None
+            msg = "Отменено."
             self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
             return ActionResult(ok=True, spoken=msg)
 
@@ -2880,11 +3006,20 @@ class LocalAIApp:
         if not prompt:
             return
         now = time.time()
-        self._handle_utterance(Utterance(text=prompt, confidence=1.0, started_at=now, ended_at=now, during_tts=False))
+        self._handle_utterance(Utterance(text=prompt, confidence=1.0, started_at=now, ended_at=now, during_tts=False, from_voice=False))
 
     def _handle_utterance(self, utt: Utterance):
         prompt = utt.text.strip()
         if not prompt:
+            return
+
+        intent = self.route(utt)
+        if intent.kind == "sleep" and intent.target == "ignore":
+            return
+
+        media_active = self._is_media_or_fullscreen_active()
+        # In movie/fullscreen mode, ignore stray voice phrases that do not match an explicit command!
+        if media_active and utt.from_voice and intent.kind == "chat" and not _USER_ACTION_INTENT_RE.search(prompt):
             return
 
         self.stop_speaking()
@@ -2892,9 +3027,8 @@ class LocalAIApp:
         my_gen_epoch = self.gen_epoch
         my_speech_epoch = self.speech_epoch
 
-        intent = self.route(utt)
-
         if intent.kind == "stop":
+            self.active_dialog_until = 0.0
             self.is_generating = False
             self.send_btn.config(state=tk.NORMAL, text="Отправить")
             self.append_text(f"Вы: {prompt}\n", "user")
@@ -2919,17 +3053,26 @@ class LocalAIApp:
 
         self.messages.append({"role": "user", "content": prompt})
         self.is_generating = True
-        threading.Thread(target=self._run_safe_intent, args=(intent, my_speech_epoch), daemon=True).start()
+        threading.Thread(target=self._run_safe_intent, args=(intent, my_speech_epoch, media_active), daemon=True).start()
 
-    def _run_safe_intent(self, intent: Intent, speech_ep: int):
+    def _run_safe_intent(self, intent: Intent, speech_ep: int, media_active: bool = False):
         try:
             res = self.execute(intent)
             if not res.ok and not res.risky:
                 self.play_earcon("error")
+
+            # Silent execution for fast media/window commands during movie/video/fullscreen playback
+            silent_media_cmd = media_active and (
+                (intent.kind in ("window_media", "key") and intent.target in self._SILENT_MEDIA_TARGETS)
+                or intent.kind == "close_app"
+            )
             if res.spoken:
-                self.enqueue_speech(res.spoken, speech_ep)
                 self.messages.append({"role": "assistant", "content": res.spoken, "tool_turn": True})
                 self.save_history()
+                if not silent_media_cmd:
+                    self.enqueue_speech(res.spoken, speech_ep)
+            if not media_active and not self.sleep_mode and intent.kind != "sleep":
+                self.active_dialog_until = time.time() + 5.5
         finally:
             self.is_generating = False
 
@@ -3147,6 +3290,8 @@ class LocalAIApp:
         finally:
             if gen_ep == self.gen_epoch:
                 self.is_generating = False
+                if not self._tts_on and not self.sleep_mode and not self._is_media_or_fullscreen_active():
+                    self.active_dialog_until = time.time() + 5.5
                 self.ui(self.finish_generation)
 
     def finish_generation(self):
@@ -3270,8 +3415,66 @@ class LocalAIApp:
             self.piper_voices[voice_path] = PiperVoice.load(voice_path)
         return self.piper_voices[voice_path]
 
+    def _synthesize_edge_tts_pcm(self, text: str) -> tuple["np.ndarray", int] | None:
+        """Synthesize lifelike Russian neural voice via edge-tts (~2.5s timeout) and decode to float32 PCM via miniaudio."""
+        if time.time() < getattr(self, "_edge_tts_retry_after", 0.0):
+            return None
+        try:
+            import edge_tts
+            import miniaudio
+        except Exception:
+            return None
+
+        is_male = "Мужской" in self.settings.get("voice", "")
+        edge_voice = "ru-RU-DmitryNeural" if is_male else "ru-RU-SvetlanaNeural"
+        mood_cfg = MOODS.get(self._mood, MOODS["Дружелюбная"])
+        rate = mood_cfg.get("edge_rate", "+0%")
+        pitch = mood_cfg.get("edge_pitch", "+0Hz")
+
+        async def _fetch_mp3() -> bytes:
+            comm = edge_tts.Communicate(text, voice=edge_voice, rate=rate, pitch=pitch)
+            audio_parts = []
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    audio_parts.append(chunk["data"])
+            return b"".join(audio_parts)
+
+        try:
+            mp3_bytes = asyncio.run(asyncio.wait_for(_fetch_mp3(), timeout=2.5))
+            if not mp3_bytes:
+                self._edge_tts_retry_after = time.time() + 60.0
+                return None
+            decoded = miniaudio.decode(mp3_bytes, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1)
+            pcm = np.frombuffer(decoded.samples, dtype=np.int16).astype(np.float32) / 32768.0
+            if len(pcm) == 0:
+                return None
+            self._edge_tts_retry_after = 0.0
+            return pcm, int(decoded.sample_rate)
+        except Exception:
+            self._edge_tts_retry_after = time.time() + 60.0
+            return None
+
+    def _play_pcm_stream(self, pcm: "np.ndarray", sr: int, ep: int, flush_tail: bool = True) -> bool:
+        """Play float32 mono PCM through sd.OutputStream with <40ms epoch abort. Returns True if interrupted."""
+        step = max(256, int(sr * 0.035))
+        interrupted = False
+        with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", blocksize=step) as out_stream:
+            for offset in range(0, len(pcm), step):
+                if ep != self.speech_epoch or self.closing:
+                    interrupted = True
+                    try:
+                        out_stream.abort()
+                    except Exception:
+                        pass
+                    break
+                slice_np = pcm[offset : offset + step].reshape(-1, 1)
+                out_stream.write(slice_np)
+            if not interrupted and flush_tail and ep == self.speech_epoch and not self.closing:
+                out_stream.write(np.zeros((int(sr * 0.16), 1), dtype=np.float32))
+        return interrupted
+
     def speak_text(self, text: str, ep: int = None):
-        """Stream entire response seamlessly through ONE OutputStream with trailing pad so speech never self-clips."""
+        """Hybrid TTS: lifelike edge-tts (SvetlanaNeural/DmitryNeural) with seamless offline Piper TTS fallback."""
         if ep is None:
             ep = self.speech_epoch
         clean = re.sub(r"\[\s*[a-zA-Z_]+(?:\s+\{.*?\})?\s*\]", "", text, flags=re.DOTALL)
@@ -3283,37 +3486,30 @@ class LocalAIApp:
             return
 
         interrupted = False
+        self.is_speaking = True
+        self.speaking_started_at = time.time()
+        self.recent_spoken.append((time.time() + 15.0, clean.lower()))
         try:
-            from piper import SynthesisConfig
-            voice = self._get_piper_voice()
-            mood_cfg = MOODS.get(self._mood, MOODS["Дружелюбная"])
-            syn_cfg = SynthesisConfig(
-                length_scale=mood_cfg["length_scale"],
-                noise_scale=mood_cfg["noise_scale"],
-                noise_w_scale=0.8,
-            )
-            sr = int(voice.config.sample_rate)
-            step = max(256, int(sr * 0.035))  # 35ms slices -> <40ms stop latency
-
-            self.is_speaking = True
-            self.speaking_started_at = time.time()
-            self.recent_spoken.append((time.time() + 15.0, clean.lower()))
-
-            with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", blocksize=step) as out_stream:
-                wrote_any = False
-                for audio_chunk in voice.synthesize(clean, syn_config=syn_cfg):
-                    if ep != self.speech_epoch or self.closing:
-                        interrupted = True
-                        try:
-                            out_stream.abort()
-                        except Exception:
-                            pass
-                        break
-                    pcm = np.frombuffer(audio_chunk.audio_int16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                    if len(pcm) == 0:
-                        continue
-                    wrote_any = True
-                    for offset in range(0, len(pcm), step):
+            # 1. Try lifelike neural voice via edge-tts first (2.5s timeout)
+            edge_res = self._synthesize_edge_tts_pcm(clean) if ep == self.speech_epoch else None
+            if edge_res is not None and ep == self.speech_epoch and not self.closing:
+                pcm, sr = edge_res
+                interrupted = self._play_pcm_stream(pcm, sr, ep, flush_tail=True)
+            elif ep == self.speech_epoch and not self.closing:
+                # 2. Seamless 100% offline Piper TTS fallback
+                from piper import SynthesisConfig
+                voice = self._get_piper_voice()
+                mood_cfg = MOODS.get(self._mood, MOODS["Дружелюбная"])
+                syn_cfg = SynthesisConfig(
+                    length_scale=mood_cfg["length_scale"],
+                    noise_scale=mood_cfg["noise_scale"],
+                    noise_w_scale=0.8,
+                )
+                sr = int(voice.config.sample_rate)
+                step = max(256, int(sr * 0.035))
+                with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", blocksize=step) as out_stream:
+                    wrote_any = False
+                    for audio_chunk in voice.synthesize(clean, syn_config=syn_cfg):
                         if ep != self.speech_epoch or self.closing:
                             interrupted = True
                             try:
@@ -3321,23 +3517,33 @@ class LocalAIApp:
                             except Exception:
                                 pass
                             break
-                        slice_np = pcm[offset : offset + step].reshape(-1, 1)
-                        out_stream.write(slice_np)
-                    if interrupted:
-                        break
-
-                # Flush hardware output buffer with 160ms silence so the final syllable is NEVER clipped!
-                if wrote_any and not interrupted and ep == self.speech_epoch and not self.closing:
-                    tail_pad = np.zeros((int(sr * 0.16), 1), dtype=np.float32)
-                    out_stream.write(tail_pad)
+                        pcm = np.frombuffer(audio_chunk.audio_int16_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                        if len(pcm) == 0:
+                            continue
+                        wrote_any = True
+                        for offset in range(0, len(pcm), step):
+                            if ep != self.speech_epoch or self.closing:
+                                interrupted = True
+                                try:
+                                    out_stream.abort()
+                                except Exception:
+                                    pass
+                                break
+                            out_stream.write(pcm[offset : offset + step].reshape(-1, 1))
+                        if interrupted:
+                            break
+                    if wrote_any and not interrupted and ep == self.speech_epoch and not self.closing:
+                        out_stream.write(np.zeros((int(sr * 0.16), 1), dtype=np.float32))
         except Exception as exc:
             self.ui(lambda e=exc: self.append_text(f"[Ошибка голоса: {e}]\n", "system"))
         finally:
             if not interrupted:
-                self.mute_mic_until = time.time() + 0.45
+                self.mute_mic_until = time.time() + 0.85
             self.recent_spoken.append((time.time(), clean.lower()))
             if ep == self.speech_epoch and self.tts_queue.empty():
                 self.is_speaking = False
+                if not interrupted and not self.sleep_mode and not self._is_media_or_fullscreen_active():
+                    self.active_dialog_until = time.time() + 5.5
 
     def _extract_non_echo_user_speech(self, heard: str) -> str:
         """Strip any words matching Alexa's own loudspeaker output. Returns '' if heard audio is purely her own voice!"""
@@ -3412,80 +3618,51 @@ class LocalAIApp:
         except Exception:
             return 0.0
 
-    def _record_until_silence(self, max_seconds=18, silence_limit=0.95, vad_threshold=0.45):
+    def _record_until_silence(self, max_seconds=18, silence_limit=1.25, vad_start=0.45, vad_continue=0.25):
         """
-        Silero ONNX Neural VAD recorder:
-        - Distinguishes genuine human speech from mouse clicks, keyboard taps, and fan hum.
-        - Never falsely interrupts Alexa's loudspeaker voice when user is silent (gathers non-destructive 1.3s probe).
+        Strict echo-free Silero VAD recorder with hysteresis:
+        - Completely ignores incoming audio and clears buffers while `self.is_speaking` or `not self.tts_queue.empty()`.
+        - Starts recording at `s_prob >= 0.45` and holds speech open down to `s_prob >= 0.25` with `1.25s` silence tail.
         """
         fs = 16000
-        block_samples = 1024  # 2 x 512 Silero VAD windows = 64ms per block
+        block_samples = 1024  # 64ms @ 16kHz (2 x 512 Silero VAD frames)
         block_sec = block_samples / float(fs)
-        preroll = collections.deque(maxlen=8)  # 0.51s pre-roll
+        preroll = collections.deque(maxlen=8)
         speech_chunks = []
-        tts_probe_chunks = []
         silent_time = 0.0
         heard_speech = False
         started_at = 0.0
         active_voice_frames = 0
-        loud_shout_hits = 0
         max_blocks = int(max_seconds / block_sec)
 
         with sd.InputStream(samplerate=fs, channels=1, dtype="float32", blocksize=block_samples) as stream:
             for _ in range(max_blocks):
                 if self.closing:
-                    return None, False, 0.0, 0.0
+                    return None, 0.0, 0.0
                 data, _ = stream.read(block_samples)
-                block_np = np.squeeze(data).copy()
-                peak = float(np.max(np.abs(block_np)))
-                rms = float(np.sqrt(np.mean(block_np * block_np)))
-                s_prob = self._frame_speech_prob(block_np) if peak >= 0.005 else 0.0
 
-                # STATE 1: Alexa is speaking -> non-destructive probe + extreme shout fast-cut
-                if self.is_speaking:
-                    shout_rms_gate = max(0.16, self.learned_speaker_rms * 2.8)
-                    if rms > shout_rms_gate and peak > 0.44 and s_prob >= 0.55:
-                        loud_shout_hits += 1
-                        preroll.append(block_np)
-                        if loud_shout_hits >= 5:
-                            self.stop_speaking()
-                            self.mute_mic_until = 0.0
-                            heard_speech = True
-                            started_at = time.time() - (len(preroll) * block_sec)
-                            active_voice_frames = 5
-                            speech_chunks.extend(preroll)
-                            silent_time = 0.0
-                            tts_probe_chunks.clear()
-                            continue
-                    else:
-                        loud_shout_hits = 0
-
-                    if s_prob >= vad_threshold:
-                        tts_probe_chunks.append(block_np)
-                        if len(tts_probe_chunks) >= 20:  # ~1.28s probe window
-                            now = time.time()
-                            return np.concatenate(tts_probe_chunks), True, now - 1.28, now
-                    elif tts_probe_chunks:
-                        tts_probe_chunks.append(block_np)
-                        if len(tts_probe_chunks) >= 20:
-                            now = time.time()
-                            return np.concatenate(tts_probe_chunks), True, now - 1.28, now
+                # Full hardware echo lockout while assistant is speaking or queued to speak
+                if self.is_speaking or not self.tts_queue.empty():
+                    preroll.clear()
+                    speech_chunks.clear()
+                    heard_speech = False
+                    silent_time = 0.0
+                    active_voice_frames = 0
                     continue
 
-                if tts_probe_chunks:
-                    tts_probe_chunks.clear()
-                    preroll.clear()
-
-                # STATE 2: Post-TTS reverb tail
+                # Post-TTS 0.85s reverb tail lockout
                 if not heard_speech and time.time() < self.mute_mic_until:
                     preroll.clear()
                     continue
 
-                # STATE 3: Neural VAD clean speech detection
-                is_voice = s_prob >= vad_threshold
+                block_np = np.squeeze(data).copy()
+                peak = float(np.max(np.abs(block_np)))
+                s_prob = self._frame_speech_prob(block_np) if peak >= 0.004 else 0.0
+
+                # VAD with hysteresis: start >= 0.45, continue >= 0.25
                 if not heard_speech:
                     preroll.append(block_np)
-                    if is_voice:
+                    if s_prob >= vad_start:
                         heard_speech = True
                         started_at = time.time() - (len(preroll) * block_sec)
                         active_voice_frames = 1
@@ -3493,7 +3670,7 @@ class LocalAIApp:
                         silent_time = 0.0
                 else:
                     speech_chunks.append(block_np)
-                    if s_prob >= (vad_threshold * 0.78):
+                    if s_prob >= vad_continue:
                         active_voice_frames += 1
                         silent_time = 0.0
                     else:
@@ -3502,14 +3679,13 @@ class LocalAIApp:
                             break
 
         if not heard_speech or active_voice_frames < 3 or not speech_chunks:
-            return None, False, 0.0, 0.0
-        return np.concatenate(speech_chunks), False, started_at, time.time()
+            return None, 0.0, 0.0
+        return np.concatenate(speech_chunks), started_at, time.time()
 
     def _ensure_whisper(self):
         if self.whisper_model is None:
             cuda_loaded = False
             try:
-                # Register CUDA 12 runtime DLL dir if present (e.g. nvidia-cublas-cu12 or local Ollama CUDA libs)
                 local_app = os.environ.get("LOCALAPPDATA", "")
                 for dll_dir in (
                     os.path.join(local_app, "Programs", "Ollama", "lib", "ollama"),
@@ -3524,44 +3700,53 @@ class LocalAIApp:
                 import ctranslate2
                 if ctranslate2.get_cuda_device_count() > 0:
                     dummy = np.zeros(3200, dtype=np.float32)
-                    for ctype in ("float16", "int8_float16", "int8"):
-                        try:
-                            cand = WhisperModel("small", device="cuda", compute_type=ctype)
-                            # Force lazy cuBLAS/cuDNN load test so missing cublas64_12.dll falls back cleanly to CPU
-                            segs, _ = cand.transcribe(dummy, language="ru", beam_size=1, vad_filter=False)
-                            list(segs)
-                            self.whisper_model = cand
-                            self._whisper_on_cuda = True
-                            cuda_loaded = True
+                    for model_name in ("large-v3-turbo", "medium", "small"):
+                        for ctype in ("int8_float16", "float16", "int8"):
+                            try:
+                                cand = WhisperModel(model_name, device="cuda", compute_type=ctype)
+                                segs, _ = cand.transcribe(dummy, language="ru", beam_size=1, vad_filter=False)
+                                list(segs)
+                                self.whisper_model = cand
+                                self._whisper_on_cuda = True
+                                cuda_loaded = True
+                                break
+                            except Exception:
+                                continue
+                        if cuda_loaded:
                             break
-                        except Exception:
-                            continue
             except Exception:
                 pass
             if not cuda_loaded:
-                self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
-                self._whisper_on_cuda = False
+                for cpu_model in ("medium", "small"):
+                    try:
+                        self.whisper_model = WhisperModel(cpu_model, device="cpu", compute_type="int8", cpu_threads=4)
+                        self._whisper_on_cuda = False
+                        break
+                    except Exception:
+                        continue
         return self.whisper_model
 
-    def _transcribe_utterance(self, audio_np, started_at: float = 0.0, ended_at: float = 0.0, during_tts: bool = False) -> Utterance | None:
+    def _transcribe_utterance(self, audio_np, started_at: float = 0.0, ended_at: float = 0.0, from_voice: bool = False) -> Utterance | None:
         if audio_np is None or len(audio_np) == 0:
             return None
-        # Peak normalization (capped at 6x gain so quiet voice is boosted cleanly without amplifying dead silence)
-        peak = float(np.max(np.abs(audio_np)))
-        if peak > 1e-4:
-            audio_np = (audio_np * min(6.0, 0.88 / peak)).astype(np.float32)
+
+        # DC-offset removal + RMS normalization to ~0.08 with safe [-1.0, 1.0] clipping
+        audio_np = audio_np.astype(np.float32) - float(np.mean(audio_np))
+        rms = float(np.sqrt(np.mean(audio_np * audio_np)))
+        if rms > 1e-5:
+            audio_np = np.clip(audio_np * min(12.0, 0.08 / rms), -1.0, 1.0).astype(np.float32)
 
         wm = self._ensure_whisper()
         name_hint = self.settings.get("name", "Алекса")
         prompt_bias = (
             f"{name_hint}, открой Хром, Стим, Дискорд, Телеграм, Блокнот, Антигравити, "
-            "нажми, кликни, закрой, сверни, напиши в чат, перечисли кнопки"
+            "нажми, кликни, закрой, сверни, пауза, громче, тише, напиши в чат, перечисли кнопки"
         )
-        beam = 2 if self._whisper_on_cuda else 3
         segments, _ = wm.transcribe(
             audio_np,
             language="ru",
-            beam_size=beam,
+            beam_size=5,
+            temperature=0.0,
             vad_filter=False,
             initial_prompt=prompt_bias,
             condition_on_previous_text=False,
@@ -3582,7 +3767,6 @@ class LocalAIApp:
         full_text = " ".join(valid_parts).strip()
         if not full_text or self._is_hallucination(full_text):
             return None
-        # Guard against verbatim initial_prompt echo on pure non-speech noise
         low_ft = full_text.lower()
         if low_ft.count(",") >= 5 and "перечисли кнопки" in low_ft and "антигравити" in low_ft:
             return None
@@ -3594,7 +3778,8 @@ class LocalAIApp:
             confidence=conf,
             started_at=started_at or now,
             ended_at=ended_at or now,
-            during_tts=during_tts,
+            during_tts=False,
+            from_voice=from_voice,
         )
 
     def _transcribe_clean(self, audio_np) -> str:
@@ -3614,13 +3799,13 @@ class LocalAIApp:
 
     def _record_and_transcribe(self):
         try:
-            audio_np, _, t_start, t_end = self._record_until_silence(max_seconds=22, silence_limit=1.2)
+            audio_np, t_start, t_end = self._record_until_silence(max_seconds=22, silence_limit=1.25)
             if audio_np is None:
                 self.ui(lambda: self.append_text("[Тишина — речь не услышана]\n\n", "system"))
                 return
             if self.whisper_model is None:
                 self.ui(lambda: self.voice_btn.config(text="⏳ Whisper..."))
-            utt = self._transcribe_utterance(audio_np, started_at=t_start, ended_at=t_end, during_tts=False)
+            utt = self._transcribe_utterance(audio_np, started_at=t_start, ended_at=t_end, from_voice=True)
             if utt is not None:
                 self.ui(lambda u=utt: self._handle_utterance(u))
             else:
@@ -3648,61 +3833,66 @@ class LocalAIApp:
                 self.ui(lambda: self.append_text("[Загрузка Silero VAD + Whisper...]\n", "system"))
                 self._ensure_vad()
                 self._ensure_whisper()
-                self.ui(lambda: self.append_text(f"[Микрофон активен! {self.settings['name']} слушает...]\n\n", "system"))
+                self.ui(lambda: self.append_text(f"[Микрофон активен! Скажите «{self.settings['name']}»...]\n\n", "system"))
 
             while self._wake_on and not self.closing:
-                if self.is_recording:
-                    time.sleep(0.10)
+                if self.is_recording or self.is_speaking or not self.tts_queue.empty():
+                    time.sleep(0.08)
                     continue
                 try:
-                    sil_lim = 0.95 if self.dictation_mode else 0.60
-                    audio_np, during_tts_probe, t_start, t_end = self._record_until_silence(max_seconds=16, silence_limit=sil_lim)
+                    audio_np, t_start, t_end = self._record_until_silence(max_seconds=18, silence_limit=1.25)
                     if not self._wake_on or self.closing:
                         break
                     if audio_np is None:
                         continue
 
-                    utt = self._transcribe_utterance(audio_np, started_at=t_start, ended_at=t_end, during_tts=during_tts_probe)
-                    if utt is None:
-                        if during_tts_probe:
-                            probe_rms = float(np.sqrt(np.mean(audio_np * audio_np)))
-                            self.learned_speaker_rms = max(self.learned_speaker_rms * 0.96, min(0.12, probe_rms))
+                    utt = self._transcribe_utterance(audio_np, started_at=t_start, ended_at=t_end, from_voice=True)
+                    if utt is None or self._is_own_echo(utt.text):
                         continue
 
-                    user_only_text = self._extract_non_echo_user_speech(utt.text)
-                    if not user_only_text:
-                        if during_tts_probe:
-                            probe_rms = float(np.sqrt(np.mean(audio_np * audio_np)))
-                            self.learned_speaker_rms = max(self.learned_speaker_rms * 0.96, min(0.12, probe_rms))
-                        continue
-
-                    text = user_only_text if during_tts_probe else utt.text
-                    if during_tts_probe and self.is_speaking:
-                        self.stop_speaking()
-                        self.mute_mic_until = 0.0
-                        tail_np, _, _, tail_end = self._record_until_silence(max_seconds=5, silence_limit=0.80)
-                        if tail_np is not None:
-                            tail_utt = self._transcribe_utterance(tail_np)
-                            if tail_utt:
-                                text = (text + " " + tail_utt.text).strip()
-                                t_end = tail_end
-
+                    text = utt.text.strip()
                     lower = text.lower()
                     name_hint = self.settings.get("name", "Алекса")
                     name_low = name_hint.lower()
                     wake_variants = (name_low, "алекса", "alexa", "алекс", "alex")
-                    if self._no_wake_on or self.dictation_mode:
-                        cleaned_cmd = text if self.dictation_mode else re.sub(rf"(?i)^(?:{'|'.join(re.escape(v) for v in wake_variants)})[,:\s]+", "", text).strip()
+                    wake_rx = "|".join(re.escape(v) for v in wake_variants)
+
+                    # Sleep mode: ignore everything except "проснись"
+                    if self.sleep_mode:
+                        if any(w in lower for w in ("проснись", "просыпайся", "хватит спать")):
+                            w_utt = Utterance(text="проснись", confidence=utt.confidence, started_at=t_start, ended_at=t_end, from_voice=True)
+                            self.ui(lambda u=w_utt: self._handle_utterance(u))
+                        continue
+
+                    media_active = self._is_media_or_fullscreen_active()
+                    in_siri_dialog = (not media_active) and (
+                        self._no_wake_on
+                        or (time.time() < self.active_dialog_until)
+                        or (self.pending_risky_intent is not None)
+                        or (self.pending_chat_target is not None)
+                    )
+
+                    if self.dictation_mode or in_siri_dialog:
+                        cleaned_cmd = text if self.dictation_mode else re.sub(rf"(?i)^(?:{wake_rx})[,!?.:\s]*", "", text).strip()
                         if cleaned_cmd:
-                            final_utt = Utterance(text=cleaned_cmd, confidence=utt.confidence, started_at=t_start, ended_at=t_end, during_tts=during_tts_probe)
-                            self.ui(lambda u=final_utt: self._handle_utterance(u))
-                    elif any(w in lower for w in wake_variants):
-                        cmd = re.sub(rf"(?i)^.*?(?:{'|'.join(re.escape(v) for v in wake_variants)})[,:\s]*", "", text).strip()
-                        if cmd:
-                            final_utt = Utterance(text=cmd, confidence=utt.confidence, started_at=t_start, ended_at=t_end, during_tts=during_tts_probe)
+                            final_utt = Utterance(text=cleaned_cmd, confidence=utt.confidence, started_at=t_start, ended_at=t_end, from_voice=True)
                             self.ui(lambda u=final_utt: self._handle_utterance(u))
                         else:
-                            self.ui(self.toggle_voice_input)
+                            # User just called her name -> play ack earcon & open Siri dialog window!
+                            self.play_earcon("ack")
+                            self.active_dialog_until = time.time() + 6.0
+                    elif any(w in lower for w in wake_variants):
+                        cmd = re.sub(rf"(?i)^.*?(?:{wake_rx})[,!?.:\s]*", "", text).strip()
+                        if cmd:
+                            final_utt = Utterance(text=cmd, confidence=utt.confidence, started_at=t_start, ended_at=t_end, from_voice=True)
+                            self.ui(lambda u=final_utt: self._handle_utterance(u))
+                        else:
+                            # Wake-word only ("Алекса!") -> Siri chime + open 6s follow-up window (even if media was playing, allow 1 command? No: per spec do not open active_dialog_until in media mode; prompt manual listen if media_active!)
+                            self.play_earcon("ack")
+                            if not media_active:
+                                self.active_dialog_until = time.time() + 6.0
+                            else:
+                                self.ui(self.toggle_voice_input)
                 except Exception:
                     time.sleep(0.35)
         finally:
