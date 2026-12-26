@@ -516,9 +516,11 @@ class LocalAIApp:
         self.ui_queue = queue.Queue()
         self.piper_voices = {}
         self.whisper_model = None
+        self._whisper_on_cuda = False
         self.vad_model = None
-        self.recent_spoken = collections.deque(maxlen=10)
+        self.recent_spoken = collections.deque(maxlen=12)
         self.screen_buffer = collections.deque(maxlen=50)
+        self.numbered_elements: list[UIElement] = []
         self.pending_risky_intent = None
 
         # Continuous screen learning stores
@@ -528,21 +530,23 @@ class LocalAIApp:
 
         self._tts_on = True
         self._wake_on = True
-        self._no_wake_on = True
+        self._no_wake_on = bool(self.settings.get("no_wake_word", True))
         self._vision_on = True
         self._mood = self.settings.get("mood", "Дружелюбная")
 
-        self.tts_enabled = tk.BooleanVar(value=True)
-        self.wake_enabled = tk.BooleanVar(value=True)
-        self.no_wake_word = tk.BooleanVar(value=True)
-        self.vision_enabled = tk.BooleanVar(value=True)
+        self.tts_enabled = tk.BooleanVar(value=self._tts_on)
+        self.wake_enabled = tk.BooleanVar(value=self._wake_on)
+        self.no_wake_word = tk.BooleanVar(value=self._no_wake_on)
+        self.vision_enabled = tk.BooleanVar(value=self._vision_on)
+        self.mood_var = tk.StringVar(value=self._mood)
         self.tts_enabled.trace_add("write", lambda *_: setattr(self, "_tts_on", bool(self.tts_enabled.get())))
-        self.wake_enabled.trace_add("write", lambda *_: setattr(self, "_wake_on", bool(self.wake_enabled.get())))
+        self.wake_enabled.trace_add("write", lambda *_: (setattr(self, "_wake_on", bool(self.wake_enabled.get())), self._update_listen_btn()))
         self.no_wake_word.trace_add("write", lambda *_: setattr(self, "_no_wake_on", bool(self.no_wake_word.get())))
         self.vision_enabled.trace_add("write", lambda *_: setattr(self, "_vision_on", bool(self.vision_enabled.get())))
+        self.mood_var.trace_add("write", lambda *_: setattr(self, "_mood", str(self.mood_var.get())))
 
-        # Top bar
-        top_frame = tk.Frame(root, bg="#181825", pady=8, padx=10)
+        # Simplified accessible Top bar: only status_label, Listen/Pause toggle, and Menu button
+        top_frame = tk.Frame(root, bg="#181825", pady=8, padx=12)
         top_frame.pack(fill=tk.X)
 
         self.status_label = tk.Label(
@@ -554,140 +558,37 @@ class LocalAIApp:
         )
         self.status_label.pack(side=tk.LEFT)
 
-        self.mood_var = tk.StringVar(value=self._mood)
-        self.mood_var.trace_add("write", lambda *_: setattr(self, "_mood", str(self.mood_var.get())))
-        mood_menu = ttk.Combobox(
-            top_frame,
-            textvariable=self.mood_var,
-            values=list(MOODS.keys()),
-            state="readonly",
-            width=13,
-            font=("Segoe UI", 9),
-        )
-        mood_menu.pack(side=tk.LEFT, padx=(8, 0))
-        mood_menu.bind("<<ComboboxSelected>>", lambda _e: self._on_mood_change())
-
-        clear_btn = tk.Button(
-            top_frame,
-            text="Очистить",
-            command=self.clear_chat,
-            bg="#313244",
-            fg="#cdd6f4",
-            activebackground="#45475a",
-            activeforeground="#cdd6f4",
-            relief=tk.FLAT,
-            padx=8,
-            pady=4,
-            font=("Segoe UI", 9),
-            cursor="hand2",
-        )
-        clear_btn.pack(side=tk.RIGHT)
-
-        photo_btn = tk.Button(
-            top_frame,
-            text="🎨 Фото",
-            command=self.open_fooocus,
-            bg="#cba6f7",
-            fg="#11111b",
-            activebackground="#b4befe",
-            activeforeground="#11111b",
-            relief=tk.FLAT,
-            padx=8,
-            pady=4,
-            font=("Segoe UI", 9, "bold"),
-            cursor="hand2",
-        )
-        photo_btn.pack(side=tk.RIGHT, padx=(0, 5))
-
-        file_btn = tk.Button(
-            top_frame,
-            text="📎 Файл",
-            command=self.attach_file,
-            bg="#313244",
-            fg="#cdd6f4",
-            activebackground="#45475a",
-            activeforeground="#cdd6f4",
-            relief=tk.FLAT,
-            padx=8,
-            pady=4,
-            font=("Segoe UI", 9),
-            cursor="hand2",
-        )
-        file_btn.pack(side=tk.RIGHT, padx=(0, 5))
-
         settings_btn = tk.Button(
             top_frame,
-            text="⚙ Настройки",
+            text="⚙ Меню",
             command=self.open_settings,
             bg="#313244",
             fg="#cdd6f4",
             activebackground="#45475a",
             activeforeground="#cdd6f4",
             relief=tk.FLAT,
-            padx=8,
+            padx=12,
             pady=4,
-            font=("Segoe UI", 9),
+            font=("Segoe UI", 9, "bold"),
             cursor="hand2",
         )
-        settings_btn.pack(side=tk.RIGHT, padx=(0, 5))
+        settings_btn.pack(side=tk.RIGHT)
 
-        tts_check = tk.Checkbutton(
+        self.listen_btn = tk.Button(
             top_frame,
-            text="🔊 Голос",
-            variable=self.tts_enabled,
-            bg="#181825",
-            fg="#cdd6f4",
-            selectcolor="#313244",
-            activebackground="#181825",
-            activeforeground="#cdd6f4",
-            font=("Segoe UI", 9),
+            text="👂 Слушаю",
+            command=self.toggle_listen_button,
+            bg="#a6e3a1",
+            fg="#11111b",
+            activebackground="#94e2d5",
+            activeforeground="#11111b",
+            relief=tk.FLAT,
+            padx=12,
+            pady=4,
+            font=("Segoe UI", 9, "bold"),
             cursor="hand2",
         )
-        tts_check.pack(side=tk.RIGHT, padx=(0, 4))
-
-        wake_check = tk.Checkbutton(
-            top_frame,
-            text="👂 Слушать",
-            variable=self.wake_enabled,
-            command=self.toggle_wake_word,
-            bg="#181825",
-            fg="#cdd6f4",
-            selectcolor="#313244",
-            activebackground="#181825",
-            activeforeground="#cdd6f4",
-            font=("Segoe UI", 9),
-            cursor="hand2",
-        )
-        wake_check.pack(side=tk.RIGHT, padx=(0, 4))
-
-        vision_check = tk.Checkbutton(
-            top_frame,
-            text="👁 Экран",
-            variable=self.vision_enabled,
-            command=self._ensure_vision_thread,
-            bg="#181825",
-            fg="#cdd6f4",
-            selectcolor="#313244",
-            activebackground="#181825",
-            activeforeground="#cdd6f4",
-            font=("Segoe UI", 9),
-            cursor="hand2",
-        )
-        vision_check.pack(side=tk.RIGHT, padx=(0, 4))
-
-        no_wake_check = tk.Checkbutton(
-            top_frame,
-            text="💬 Без имени",
-            variable=self.no_wake_word,
-            bg="#181825",
-            fg="#cdd6f4",
-            selectcolor="#313244",
-            activebackground="#181825",
-            activeforeground="#cdd6f4",
-            font=("Segoe UI", 9),
-            cursor="hand2",
-        )
-        no_wake_check.pack(side=tk.RIGHT, padx=(0, 4))
+        self.listen_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
         # Input area
         input_frame = tk.Frame(root, bg="#1e1e2e", padx=10, pady=10)
@@ -807,13 +708,63 @@ class LocalAIApp:
             except Exception:
                 pass
 
+    def _update_listen_btn(self):
+        if self.closing or not hasattr(self, "listen_btn"):
+            return
+        if self._wake_on:
+            self.listen_btn.config(text="👂 Слушаю", bg="#a6e3a1", fg="#11111b")
+        else:
+            self.listen_btn.config(text="⏸ Пауза", bg="#45475a", fg="#cdd6f4")
+
+    def toggle_listen_button(self):
+        new_state = not self._wake_on
+        self.set_wake_state(new_state)
+        if new_state:
+            self.append_text(f"[Фоновое прослушивание включено ({self.settings['name']})]\n\n", "system")
+            self._ensure_wake_thread()
+        else:
+            self.append_text("[Фоновое прослушивание на паузе]\n\n", "system")
+
     def set_wake_state(self, enabled: bool):
         self._wake_on = enabled
-        self.ui(lambda: self.wake_enabled.set(enabled))
+        self.ui(lambda: (self.wake_enabled.set(enabled), self._update_listen_btn()))
 
     def set_no_wake_state(self, enabled: bool):
         self._no_wake_on = enabled
+        self.settings["no_wake_word"] = enabled
+        self.save_settings()
         self.ui(lambda: self.no_wake_word.set(enabled))
+
+    def play_earcon(self, kind: str):
+        """Non-blocking soft audio earcons ('ack' 520->680Hz, 'error' 320->220Hz) for blind accessibility."""
+        if not VOICE_AVAILABLE or self.closing:
+            return
+
+        def _tone():
+            try:
+                sr = 24000
+                if kind == "ack":
+                    freqs, durs, amp = (520.0, 680.0), (0.060, 0.060), 0.11
+                else:
+                    freqs, durs, amp = (320.0, 220.0), (0.075, 0.085), 0.13
+                parts = []
+                for f, d in zip(freqs, durs):
+                    n = int(sr * d)
+                    t = np.arange(n, dtype=np.float32) / float(sr)
+                    wave = np.sin(2.0 * np.pi * f * t) * amp
+                    fade = min(int(sr * 0.010), n // 3)
+                    if fade > 1:
+                        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                        wave[:fade] *= ramp
+                        wave[-fade:] *= ramp[::-1]
+                    parts.append(wave)
+                pcm = np.concatenate(parts).reshape(-1, 1)
+                with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as st:
+                    st.write(pcm)
+            except Exception:
+                pass
+
+        threading.Thread(target=_tone, daemon=True).start()
 
     def on_close(self):
         self.closing = True
@@ -855,6 +806,9 @@ class LocalAIApp:
 
     def get_habits_summary(self) -> str:
         apps = self.habits.get("apps", {})
+        if isinstance(apps, dict):
+            for bad in [k for k in apps if k.lower() in self._HABIT_BLACKLIST or any(b in k.lower() for b in ("autoupdate", "updater", "screenclippinghost"))]:
+                apps.pop(bad, None)
         topics = self.habits.get("topics", {})
         parts = []
         if isinstance(apps, dict) and apps:
@@ -942,8 +896,15 @@ class LocalAIApp:
 
         self.ui(lambda: self.status_label.config(text=f"Готова ({self.active_model})", fg="#a6e3a1"))
         is_male = "Мужской" in self.settings.get("voice", "")
-        ready_word = "готов" if is_male else "готова"
-        greeting = f"{self.settings['name']} {ready_word} к работе. Чем помочь?"
+        if self.settings.get("first_run", False):
+            self.settings["first_run"] = False
+            self.save_settings()
+            greeting = (
+                f"Привет! Я {self.settings['name']}. Голосовое управление уже работает — "
+                "можно сразу говорить команды, а имя, голос и настроение менять прямо голосом."
+            )
+        else:
+            greeting = "Готов." if is_male else "Готова."
         self.ui(lambda g=greeting: self.append_text(f"[{g}]\n\n", "system"))
         self.enqueue_speech(greeting)
 
@@ -1042,6 +1003,8 @@ class LocalAIApp:
             "mood": "Дружелюбная",
             "extra_prompt": "",
             "uncensored": False,
+            "no_wake_word": True,
+            "first_run": True,
         }
         if os.path.isfile(SETTINGS_FILE):
             try:
@@ -1066,45 +1029,53 @@ class LocalAIApp:
 
     def open_settings(self):
         win = tk.Toplevel(self.root)
-        win.title("Настройки ИИ")
-        win.geometry("440x340")
+        win.title("Меню и настройки")
+        win.geometry("460x530")
         win.configure(bg="#1e1e2e")
         win.resizable(False, False)
 
-        tk.Label(win, text="Имя ИИ (слово обращения):", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(14, 2))
+        tk.Label(win, text="Имя ИИ (слово обращения):", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(12, 2))
         name_entry = tk.Entry(win, bg="#313244", fg="#cdd6f4", insertbackground="#cdd6f4", relief=tk.FLAT, font=("Segoe UI", 10))
         name_entry.insert(0, self.settings.get("name", "Алекса"))
         name_entry.pack(fill=tk.X, padx=16, ipady=4)
 
-        tk.Label(win, text="Офлайн-голос (определяет пол ИИ):", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(12, 2))
+        tk.Label(win, text="Офлайн-голос (определяет пол ИИ):", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(10, 2))
         voice_var = tk.StringVar(value=self.settings.get("voice", "Женский (Ирина)"))
         voice_box = ttk.Combobox(win, textvariable=voice_var, values=list(VOICES.keys()), state="readonly", font=("Segoe UI", 10))
         voice_box.pack(fill=tk.X, padx=16)
 
-        tk.Label(win, text="Дополнительный характер / инструкции:", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(12, 2))
+        tk.Label(win, text="Настроение ИИ:", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(10, 2))
+        mood_box = ttk.Combobox(win, textvariable=self.mood_var, values=list(MOODS.keys()), state="readonly", font=("Segoe UI", 10))
+        mood_box.pack(fill=tk.X, padx=16)
+        mood_box.bind("<<ComboboxSelected>>", lambda _e: self._on_mood_change())
+
+        tk.Label(win, text="Дополнительный характер / инструкции:", bg="#1e1e2e", fg="#cdd6f4", font=("Segoe UI", 10)).pack(anchor="w", padx=16, pady=(10, 2))
         extra_entry = tk.Entry(win, bg="#313244", fg="#cdd6f4", insertbackground="#cdd6f4", relief=tk.FLAT, font=("Segoe UI", 10))
         extra_entry.insert(0, self.settings.get("extra_prompt", ""))
         extra_entry.pack(fill=tk.X, padx=16, ipady=4)
 
+        chk_opts = {"bg": "#1e1e2e", "fg": "#cdd6f4", "selectcolor": "#313244", "activebackground": "#1e1e2e", "activeforeground": "#cdd6f4", "font": ("Segoe UI", 9)}
+        tk.Checkbutton(win, text="🔊 Озвучка ответов (Голос)", variable=self.tts_enabled, **chk_opts).pack(anchor="w", padx=16, pady=(10, 0))
+        tk.Checkbutton(win, text="👁 Зрение по экрану (UIA / OCR)", variable=self.vision_enabled, command=self._ensure_vision_thread, **chk_opts).pack(anchor="w", padx=16, pady=(4, 0))
+        tk.Checkbutton(win, text="💬 Слушать команды сразу без имени", variable=self.no_wake_word, command=lambda: self.set_no_wake_state(bool(self.no_wake_word.get())), **chk_opts).pack(anchor="w", padx=16, pady=(4, 0))
+
         uncensored_var = tk.BooleanVar(value=bool(self.settings.get("uncensored", False)))
-        tk.Checkbutton(
-            win,
-            text="Живой разговорный стиль без цензуры и формальностей",
-            variable=uncensored_var,
-            bg="#1e1e2e",
-            fg="#cdd6f4",
-            selectcolor="#313244",
-            activebackground="#1e1e2e",
-            activeforeground="#cdd6f4",
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=16, pady=(12, 0))
+        tk.Checkbutton(win, text="Живой разговорный стиль без цензуры и формальностей", variable=uncensored_var, **chk_opts).pack(anchor="w", padx=16, pady=(4, 0))
+
+        tools_row = tk.Frame(win, bg="#1e1e2e")
+        tools_row.pack(fill=tk.X, padx=16, pady=(14, 4))
+        tk.Button(tools_row, text="📎 Файл в память", command=self.attach_file, bg="#313244", fg="#cdd6f4", relief=tk.FLAT, padx=10, pady=5, font=("Segoe UI", 9), cursor="hand2").pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(tools_row, text="🎨 Фото (Fooocus)", command=self.open_fooocus, bg="#cba6f7", fg="#11111b", relief=tk.FLAT, padx=10, pady=5, font=("Segoe UI", 9, "bold"), cursor="hand2").pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(tools_row, text="🗑 Очистить чат", command=self.clear_chat, bg="#313244", fg="#cdd6f4", relief=tk.FLAT, padx=10, pady=5, font=("Segoe UI", 9), cursor="hand2").pack(side=tk.LEFT)
 
         def _save():
             new_name = name_entry.get().strip() or "Алекса"
             self.settings["name"] = new_name
             self.settings["voice"] = voice_var.get()
+            self.settings["mood"] = self.mood_var.get()
             self.settings["extra_prompt"] = extra_entry.get().strip()
             self.settings["uncensored"] = bool(uncensored_var.get())
+            self.settings["no_wake_word"] = bool(self.no_wake_word.get())
             self.save_settings()
             self.root.title(f"{new_name} — Настольный ИИ")
             win.destroy()
@@ -1116,11 +1087,11 @@ class LocalAIApp:
             bg="#a6e3a1",
             fg="#11111b",
             relief=tk.FLAT,
-            padx=18,
-            pady=6,
+            padx=22,
+            pady=7,
             font=("Segoe UI", 10, "bold"),
             cursor="hand2",
-        ).pack(pady=18)
+        ).pack(pady=14)
 
     def load_history(self):
         self.messages = []
@@ -1364,18 +1335,25 @@ class LocalAIApp:
 
         self.latest_screen_cache = {"ts": now, "hwnd": hwnd, "app_key": app_key, "scan": scan}
 
+    _HABIT_BLACKLIST = (
+        "explorer", "searchhost", "shellexperiencehost", "applicationframehost",
+        "autoupdate", "updater", "screenclippinghost", "textinputhost", "lockapp",
+        "dllhost", "conhost", "consent", "taskmgr",
+    )
+
     def _record_user_habit(self, proc_name: str, win_title: str):
-        """Learn which apps, sites, chats, and games the user loves and uses most frequently."""
+        """Learn which apps, sites, chats, and games the user loves (filtered against system/updater processes)."""
         if not win_title or "Настольный ИИ" in win_title or win_title in ("Program Manager", "Windows Input Experience"):
             return
+        clean_app = os.path.splitext(proc_name)[0].lower() if proc_name else ""
+        if clean_app and (clean_app in self._HABIT_BLACKLIST or any(b in clean_app for b in ("autoupdate", "updater", "screenclippinghost"))):
+            return
+
         apps = self.habits.setdefault("apps", {})
         topics = self.habits.setdefault("topics", {})
-
-        clean_app = os.path.splitext(proc_name)[0] if proc_name else ""
-        if clean_app and clean_app not in ("explorer", "searchhost", "shellexperiencehost", "applicationframehost"):
+        if clean_app:
             apps[clean_app] = int(apps.get(clean_app, 0)) + 1
 
-        # Extract meaningful site/game/chat topic from window title
         topic = win_title.strip()
         for suffix in (" - Google Chrome", " — Mozilla Firefox", " - Microsoft Edge", " - Discord", " - Antigravity"):
             if topic.endswith(suffix):
@@ -1387,8 +1365,8 @@ class LocalAIApp:
                 top_k = dict(sorted(topics.items(), key=lambda kv: kv[1], reverse=True)[:40])
                 self.habits["topics"] = top_k
 
-    def _uia_scan_elements(self, hwnd: int, max_nodes: int = 220, timeout_sec: float = 0.40) -> list[UIElement]:
-        """Fast in-memory Windows UI Automation tree scan (no screenshots, exact accessible names & coordinates)."""
+    def _uia_scan_elements(self, hwnd: int, max_nodes: int = 400, timeout_sec: float = 0.50) -> list[UIElement]:
+        """BFS Windows UI Automation scan (depth < 14, max_nodes=400) reaching buttons inside Chrome, Discord, Telegram & Electron."""
         if not UIA_AVAILABLE or not hwnd:
             return []
         interactive_types = {
@@ -1403,10 +1381,10 @@ class LocalAIApp:
                 root_ctrl = uia.ControlFromHandle(int(hwnd))
                 if not root_ctrl:
                     return []
-                stack = [(root_ctrl, 0)]
+                bfs_queue = collections.deque([(root_ctrl, 0)])
                 visited = 0
-                while stack and visited < max_nodes and time.time() < deadline:
-                    ctrl, depth = stack.pop()
+                while bfs_queue and visited < max_nodes and time.time() < deadline:
+                    ctrl, depth = bfs_queue.popleft()
                     visited += 1
                     try:
                         ctype = ctrl.ControlTypeName
@@ -1431,11 +1409,11 @@ class LocalAIApp:
                                             hwnd=int(hwnd),
                                         )
                                     )
-                        if depth < 5:
+                        if depth < 14:
                             children = ctrl.GetChildren()
                             if children:
-                                for ch in reversed(children):
-                                    stack.append((ch, depth + 1))
+                                for ch in children:
+                                    bfs_queue.append((ch, depth + 1))
                     except Exception:
                         continue
         except Exception:
@@ -1466,8 +1444,10 @@ class LocalAIApp:
                 app_map["__chat_input__"] = {"text": el.name, "x": el.x, "y": el.y, "rx": rx, "ry": ry, "ts": now}
 
     def _screen_observer_loop(self):
-        """Event-driven lightweight screen buffer: records ScreenEvent via UIA ONLY when foreground window changes (no 24/7 VLM/OCR stream)."""
+        """Event-driven screen buffer: scans UIA on foreground change and records habits only after >=4s dwell time."""
         last_key = (0, "")
+        active_since = 0.0
+        habit_logged = False
         save_counter = 0
         try:
             while self._vision_on and not self.closing:
@@ -1481,23 +1461,29 @@ class LocalAIApp:
                         if title and "Настольный ИИ" not in title and title != "Program Manager":
                             self.last_target_hwnd = fg_hwnd
                             cur_key = (fg_hwnd, title)
+                            now = time.time()
                             if cur_key != last_key and not self.finger_tracking:
                                 last_key = cur_key
+                                active_since = now
+                                habit_logged = False
                                 proc = _get_hwnd_process_name(fg_hwnd)
-                                self._record_user_habit(proc, title)
                                 uia_els = self._uia_scan_elements(fg_hwnd)
                                 self._learn_from_uia(fg_hwnd, proc, title, uia_els)
                                 self.screen_buffer.append(
                                     ScreenEvent(
-                                        ts=time.time(),
+                                        ts=now,
                                         hwnd=fg_hwnd,
                                         proc=proc,
                                         title=title,
                                         elements=tuple(uia_els[:60]),
                                     )
                                 )
+                            elif not habit_logged and active_since > 0 and (now - active_since >= 4.0):
+                                habit_logged = True
+                                proc = _get_hwnd_process_name(fg_hwnd)
+                                self._record_user_habit(proc, title)
                                 save_counter += 1
-                                if save_counter >= 4:
+                                if save_counter >= 3:
                                     save_counter = 0
                                     self.save_json_dict(UI_MAP_FILE, self.ui_map)
                                     self.save_json_dict(HABITS_FILE, self.habits)
@@ -2531,6 +2517,19 @@ class LocalAIApp:
         re.IGNORECASE,
     )
 
+    _WORD_TO_NUM = {
+        "1": 1, "один": 1, "первую": 1, "первый": 1, "первое": 1,
+        "2": 2, "два": 2, "вторую": 2, "второй": 2, "второе": 2,
+        "3": 3, "три": 3, "третью": 3, "третий": 3, "третье": 3,
+        "4": 4, "четыре": 4, "четвертую": 4, "четвёртую": 4, "четвертый": 4, "четвёртый": 4,
+        "5": 5, "пять": 5, "пятую": 5, "пятый": 5,
+        "6": 6, "шесть": 6, "шестую": 6, "шестой": 6,
+        "7": 7, "семь": 7, "седьмую": 7, "седьмой": 7,
+        "8": 8, "восемь": 8, "восьмую": 8, "восьмой": 8,
+        "9": 9, "девять": 9, "девятую": 9, "девятый": 9,
+        "10": 10, "десять": 10, "десятую": 10, "десятый": 10,
+    }
+
     def route(self, utt: Utterance) -> Intent:
         """Deterministic Intent Router: maps Utterance -> typed Intent (falling back to source='llm' when needed)."""
         prompt = utt.text.strip()
@@ -2555,11 +2554,46 @@ class LocalAIApp:
         if cmd in ("стоп", "тихо", "замолчи", "хватит", "пауза голоса", "заткнись"):
             return Intent(kind="stop")
 
-        # 3. Dictation on
+        # 3. Instant Voice Settings (no LLM, auto-saves to settings.json)
+        if cmd in ("очисти чат", "очистить чат", "очисти историю чата"):
+            return Intent(kind="voice_setting", target="clear_chat")
+        if any(k in cmd for k in ("мужской голос", "голос на мужской", "включи мужской голос", "говори мужским голосом")):
+            return Intent(kind="voice_setting", target="voice_male")
+        if any(k in cmd for k in ("женский голос", "голос на женский", "включи женский голос", "говори женским голосом")):
+            return Intent(kind="voice_setting", target="voice_female")
+        m_rename = re.match(r"^(?:смени\s+имя\s+на|поменяй\s+имя\s+на|теперь\s+тебя\s+зовут|тебя\s+зовут)\s+([а-яa-zё0-9\-]{2,25})$", cmd)
+        if m_rename:
+            return Intent(kind="voice_setting", target="rename", text=m_rename.group(1).strip().capitalize())
+        for mood_key, stems in (
+            ("Дружелюбная", ("дружелюбн",)),
+            ("Весёлая", ("весел", "весёл")),
+            ("Саркастичная", ("саркастичн", "ироничн")),
+            ("Задумчивая", ("задумчив", "спокойн")),
+        ):
+            if (cmd.startswith("будь ") or "настроение" in cmd) and any(st in cmd for st in stems):
+                return Intent(kind="voice_setting", target="mood", text=mood_key)
+        if any(k in cmd for k in ("только по имени", "откликайся только по имени", "режим по имени")):
+            return Intent(kind="voice_setting", target="wake_by_name")
+        if any(k in cmd for k in ("без имени", "откликайся без имени", "режим без имени")):
+            return Intent(kind="voice_setting", target="wake_no_name")
+
+        # 4. Blind Accessibility: Numbered screen elements ("перечисли кнопки", "что на экране" & "нажми <номер>")
+        if any(k in cmd for k in ("перечисли кнопки", "озвучь кнопки", "какие кнопки", "что на экране", "прочитай кнопки", "список кнопок")):
+            return Intent(kind="list_buttons")
+        m_num_click = re.match(r"^(?:нажми|кликни|выбери)(?:\s+кнопку|\s+номер|\s+пункт)?\s+(\d{1,2}|один|два|три|четыре|пять|шесть|семь|восемь|девять|десять|перв\w+|втор\w+|трет\w+|четверт\w+|четвёрт\w+|пят\w+|шест\w+|седьм\w+|восьм\w+|девят\w+|десят\w+)$", cmd)
+        if m_num_click:
+            tok = m_num_click.group(1).lower()
+            idx = self._WORD_TO_NUM.get(tok)
+            if idx is None and tok.isdigit():
+                idx = int(tok)
+            if idx is not None and 1 <= idx <= 10:
+                return Intent(kind="click_numbered", target=str(idx))
+
+        # 5. Dictation on
         if any(k in cmd for k in ("включи диктовку", "включить диктовку", "режим диктовки", "начни диктовку")):
             return Intent(kind="window_media", target="dictation_on")
 
-        # 4. Control Mode switches
+        # 6. Control Mode switches
         if low.count(",") <= 1:
             if "ручное управление" in cmd:
                 return Intent(kind="mode", target="manual")
@@ -2575,12 +2609,12 @@ class LocalAIApp:
             if any(k in cmd for k in ("управление жестами", "включи жесты", "включить управление жестами", "следи за пальцем", "следи за рукой")):
                 return Intent(kind="mode", target="gestures")
 
-        # 5. Focus / select window
+        # 7. Focus / select window
         m_focus = re.match(r"^(?:выбери|выбрать|переключи(?:сь)?\s+на|активируй)\s+(?:окно\s+|программу\s+|приложение\s+|чат\s+)?([а-яa-z0-9\s._-]{2,40})$", cmd)
         if m_focus:
             return Intent(kind="focus_window", target=m_focus.group(1).strip())
 
-        # 6. Targeted chat typing
+        # 8. Targeted chat typing
         m_chat_app = re.match(
             r"^(?:напиши|отправь(?:\s+сообщение)?)\s+в\s+(телеграм[е]?|дискорд[е]?|хром[е]?|браузер[е]?|антигравити|блокнот[е]?|стим[е]?|ватсап[е]?)\s+(.+)$",
             cmd,
@@ -2603,7 +2637,7 @@ class LocalAIApp:
                 send_after = True
             return Intent(kind="type", text=raw_val, send=send_after, risky=is_risky)
 
-        # 7. Screen click / hover (UIA -> OCR -> Learned)
+        # 9. Screen click / hover (UIA -> OCR -> Learned)
         m_click = re.match(r"^(?:нажми|кликни|щёлкни)(?:\s+мышкой)?(?:\s+на|\s+по)?(?:\s+кнопк[уе]|\s+надпис[ьи]|\s+ссылк[уе])?\s+(.+)$", cmd)
         if m_click and not any(k in cmd for k in ("клавиш", "энтер", "enter", "пробел", "эскейп")):
             target_btn = m_click.group(1).strip(" \"'«»")
@@ -2614,7 +2648,7 @@ class LocalAIApp:
         if m_hover:
             return Intent(kind="hover", target=m_hover.group(1).strip(" \"'«»"))
 
-        # 8. Open / close app
+        # 10. Open / close app
         m_direct_open = re.match(r"^(?:открой|открыть|открывай|запусти|запустить)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+|браузер\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
         if m_direct_open and not any(w in cmd for w in ("сайт", "истори", "ютуб", "youtube", "вкладк", "файл", "папк", "экран", "сериал", "видео")):
             return Intent(kind="open_app", target=m_direct_open.group(1).strip())
@@ -2623,7 +2657,7 @@ class LocalAIApp:
         if m_direct_close and "вкладк" not in cmd:
             return Intent(kind="close_app", target=m_direct_close.group(1).strip(), risky=is_risky)
 
-        # 9. Quick mouse / window / media reflexes
+        # 11. Quick mouse / window / media reflexes
         quick_map = {
             "мышь вверх": ("mouse", "move_up"),
             "мышку вверх": ("mouse", "move_up"),
@@ -2690,6 +2724,100 @@ class LocalAIApp:
             msg = f"Подтвердите потенциально опасное действие ({desc}). Скажите 'да' или 'отмена'."
             self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
             return ActionResult(ok=False, spoken=msg, risky=True)
+
+        if it.kind == "voice_setting":
+            if it.target == "clear_chat":
+                self.ui(self.clear_chat)
+                return ActionResult(ok=True, spoken="Чат очищен.")
+            if it.target == "voice_male":
+                self.settings["voice"] = "Мужской (Дмитрий)"
+                self.save_settings()
+                msg = "Голос изменён на мужской."
+            elif it.target == "voice_female":
+                self.settings["voice"] = "Женский (Ирина)"
+                self.save_settings()
+                msg = "Голос изменён на женский."
+            elif it.target == "rename":
+                new_name = it.text or "Алекса"
+                self.settings["name"] = new_name
+                self.save_settings()
+                self.ui(lambda n=new_name: self.root.title(f"{n} — Настольный ИИ"))
+                msg = f"Хорошо, теперь меня зовут {new_name}."
+            elif it.target == "mood":
+                mood_name = it.text if it.text in MOODS else "Дружелюбная"
+                self._mood = mood_name
+                self.settings["mood"] = mood_name
+                self.save_settings()
+                self.ui(lambda m=mood_name: self.mood_var.set(m))
+                msg = f"Настроение изменено: {mood_name}."
+            elif it.target == "wake_by_name":
+                self.set_no_wake_state(False)
+                msg = f"Теперь слушаю команды только по имени {self.settings.get('name', 'Алекса')}."
+            elif it.target == "wake_no_name":
+                self.set_no_wake_state(True)
+                msg = "Теперь слушаю команды сразу без обращения по имени."
+            else:
+                return ActionResult(ok=False, spoken="Настройка не распознана.")
+            self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+            return ActionResult(ok=True, spoken=msg)
+
+        if it.kind == "list_buttons":
+            hwnd = self._activate_last_or_previous_window()
+            win_title = ""
+            if hwnd:
+                buf = ctypes.create_unicode_buffer(256)
+                ctypes.windll.user32.GetWindowTextW(int(hwnd), buf, 256)
+                win_title = buf.value.strip()
+            els = self._uia_scan_elements(hwnd)
+            seen = set()
+            picked: list[UIElement] = []
+            for e in els:
+                key = e.name.strip().lower()
+                if key and key not in seen and len(e.name.strip()) >= 2:
+                    seen.add(key)
+                    picked.append(e)
+                if len(picked) >= 10:
+                    break
+            if len(picked) < 2:
+                scan = self.scan_screen_ocr(exclude_self=True)
+                if not win_title:
+                    win_title = scan.get("active_window", "")
+                for item in scan.get("items", []):
+                    if item.get("kind") == "line":
+                        key = item["text"].strip().lower()
+                        if key and key not in seen and 2 <= len(item["text"].strip()) <= 45:
+                            seen.add(key)
+                            picked.append(UIElement(name=item["text"].strip(), x=int(item["x"]), y=int(item["y"]), via="ocr", hwnd=hwnd))
+                    if len(picked) >= 10:
+                        break
+            self.numbered_elements = picked
+            if not picked:
+                msg = f"В окне {win_title or 'на экране'} доступные кнопки не обнаружены."
+                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                return ActionResult(ok=False, spoken=msg)
+            numbered_str = ", ".join(f"{idx} — {el.name}" for idx, el in enumerate(picked, 1))
+            prefix = f"Окно {win_title}. " if win_title else ""
+            msg = f"{prefix}Элементы: {numbered_str}. Скажите 'нажми' и номер."
+            self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+            return ActionResult(ok=True, spoken=msg)
+
+        if it.kind == "click_numbered":
+            if pyautogui is None:
+                return ActionResult(ok=False, spoken="Модуль мыши недоступен.")
+            idx = int(it.target) - 1
+            if idx < 0 or idx >= len(self.numbered_elements):
+                msg = "Сначала скажите 'перечисли кнопки', чтобы пронумеровать элементы окна."
+                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                return ActionResult(ok=False, spoken=msg)
+            el = self.numbered_elements[idx]
+            if el.hwnd:
+                self._force_foreground_hwnd(el.hwnd)
+                time.sleep(0.08)
+            self._smooth_move_mouse(el.x, el.y, duration=0.38)
+            pyautogui.click(el.x, el.y)
+            msg = f"Нажала {idx + 1} — {el.name}."
+            self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+            return ActionResult(ok=True, spoken=msg, element=el)
 
         if it.kind == "dictate":
             if pyautogui is None:
@@ -2777,6 +2905,7 @@ class LocalAIApp:
             self.execute(intent)
             return
 
+        self.play_earcon("ack")
         self.append_text("Вы: ", "user")
         self.append_text(prompt + "\n\n")
 
@@ -2795,6 +2924,8 @@ class LocalAIApp:
     def _run_safe_intent(self, intent: Intent, speech_ep: int):
         try:
             res = self.execute(intent)
+            if not res.ok and not res.risky:
+                self.play_earcon("error")
             if res.spoken:
                 self.enqueue_speech(res.spoken, speech_ep)
                 self.messages.append({"role": "assistant", "content": res.spoken, "tool_turn": True})
@@ -2834,6 +2965,23 @@ class LocalAIApp:
 
         return extracted, cleaned.strip()
 
+    def _get_recent_screen_summary(self) -> str:
+        """Build compact summary of the latest ScreenEvent (active window + up to 20 UIA element names) for LLM context."""
+        ev = self.screen_buffer[-1] if self.screen_buffer else None
+        if ev is None and self.last_target_hwnd:
+            buf = ctypes.create_unicode_buffer(256)
+            ctypes.windll.user32.GetWindowTextW(int(self.last_target_hwnd), buf, 256)
+            title = buf.value.strip()
+            if title and "Настольный ИИ" not in title:
+                proc = _get_hwnd_process_name(self.last_target_hwnd)
+                els = self._uia_scan_elements(self.last_target_hwnd, max_nodes=250, timeout_sec=0.25)
+                ev = ScreenEvent(ts=time.time(), hwnd=self.last_target_hwnd, proc=proc, title=title, elements=tuple(els[:40]))
+        if not ev or not ev.title:
+            return ""
+        names = list(dict.fromkeys(e.name.strip() for e in ev.elements if e.name and len(e.name.strip()) >= 2))[:20]
+        btn_part = f" Видимые элементы/кнопки UIA: {', '.join(names)}." if names else ""
+        return f"\nКонтекст экрана сейчас: активное окно '{ev.title}' ({ev.proc}).{btn_part}"
+
     def query_ollama(self, gen_ep: int = None, speech_ep: int = None, user_prompt: str = ""):
         if gen_ep is None:
             gen_ep = self.gen_epoch
@@ -2843,19 +2991,23 @@ class LocalAIApp:
             user_prompt = self.messages[-1].get("content", "")
 
         try:
-            sys_prompt = self.build_system_prompt()
+            sys_prompt = self.build_system_prompt() + self._get_recent_screen_summary()
             working_msgs = [{"role": "system", "content": sys_prompt}] + self._build_llm_context_messages()
             retried_hallucination = False
+            user_wanted_action = bool(_USER_ACTION_INTENT_RE.search(user_prompt))
 
             for _step in range(3):
                 if self.closing or gen_ep != self.gen_epoch:
                     return
 
+                # Stream plain conversational replies sentence-by-sentence; use non-stream when executing/retrying tools
+                use_stream = (not user_wanted_action) and (not retried_hallucination) and (_step == 0)
+
                 payload = json.dumps({
                     "model": self.active_model,
                     "messages": working_msgs,
                     "tools": AGENT_TOOLS,
-                    "stream": False,
+                    "stream": use_stream,
                     "keep_alive": "24h",
                     "options": {
                         "num_ctx": 2048,
@@ -2872,24 +3024,69 @@ class LocalAIApp:
                     method="POST",
                 )
 
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                tool_calls = []
+                raw_reply = ""
+                streamed_ui_started = False
+                streamed_spoken_any = False
 
-                if self.closing or gen_ep != self.gen_epoch:
-                    return
-
-                msg_obj = data.get("message", {})
-                tool_calls = list(msg_obj.get("tool_calls") or [])
-                raw_reply = str(msg_obj.get("content") or "").strip()
+                if use_stream:
+                    speech_buf = ""
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        for raw_line in resp:
+                            if self.closing or gen_ep != self.gen_epoch:
+                                return
+                            line_str = raw_line.decode("utf-8", errors="ignore").strip()
+                            if not line_str:
+                                continue
+                            chunk = json.loads(line_str)
+                            c_msg = chunk.get("message", {})
+                            if c_msg.get("tool_calls"):
+                                tool_calls.extend(c_msg["tool_calls"])
+                            delta = str(c_msg.get("content") or "")
+                            if delta:
+                                raw_reply += delta
+                                if not tool_calls and "[" not in raw_reply and "<tool_call>" not in raw_reply:
+                                    if not streamed_ui_started:
+                                        streamed_ui_started = True
+                                        self.ui(lambda: self.append_text("ИИ: ", "ai"))
+                                    self.ui(lambda d=delta: self.append_text(d))
+                                    speech_buf += delta
+                                    while True:
+                                        m_sent = re.search(r"^(.+?[.!?…])(?:\s+|$)(.*)$", speech_buf, flags=re.DOTALL)
+                                        if not m_sent:
+                                            break
+                                        ready_sent = m_sent.group(1).strip()
+                                        speech_buf = m_sent.group(2)
+                                        if ready_sent and not _FAKE_ACTION_CLAIM_RE.search(ready_sent):
+                                            streamed_spoken_any = True
+                                            self.enqueue_speech(ready_sent, speech_ep)
+                    if streamed_ui_started:
+                        self.ui(lambda: self.append_text("\n\n"))
+                    if not tool_calls and speech_buf.strip() and "[" not in raw_reply and "<tool_call>" not in raw_reply:
+                        rem = speech_buf.strip()
+                        if not _FAKE_ACTION_CLAIM_RE.search(rem):
+                            streamed_spoken_any = True
+                            self.enqueue_speech(rem, speech_ep)
+                    raw_reply = raw_reply.strip()
+                else:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    if self.closing or gen_ep != self.gen_epoch:
+                        return
+                    msg_obj = data.get("message", {})
+                    tool_calls = list(msg_obj.get("tool_calls") or [])
+                    raw_reply = str(msg_obj.get("content") or "").strip()
 
                 inline_calls, reply_text = self._extract_inline_tool_calls(raw_reply)
                 tool_calls.extend(inline_calls)
 
                 if not tool_calls:
                     is_fake_claim = bool(_FAKE_ACTION_CLAIM_RE.search(reply_text))
-                    user_wanted_action = bool(_USER_ACTION_INTENT_RE.search(user_prompt))
                     if _step == 0 and not retried_hallucination and (is_fake_claim or user_wanted_action):
                         retried_hallucination = True
+                        if streamed_spoken_any:
+                            self.stop_speaking()
+                            speech_ep = self.speech_epoch
                         working_msgs.append({"role": "assistant", "content": reply_text or "..."})
                         working_msgs.append({
                             "role": "user",
@@ -2901,14 +3098,16 @@ class LocalAIApp:
                         continue
 
                     if retried_hallucination and _FAKE_ACTION_CLAIM_RE.search(reply_text):
+                        self.play_earcon("error")
                         reply_text = "Не удалось выполнить команду автоматически — пожалуйста, назовите кнопку или окно чуть точнее."
 
                     if reply_text and gen_ep == self.gen_epoch:
-                        self.ui(lambda r=reply_text: (self.append_text("ИИ: ", "ai"), self.append_text(r + "\n\n")))
+                        if not streamed_ui_started:
+                            self.ui(lambda r=reply_text: (self.append_text("ИИ: ", "ai"), self.append_text(r + "\n\n")))
                         self.messages.append({"role": "assistant", "content": reply_text, "tool_turn": False})
                         self.save_history()
-                        # Enqueue full response as ONE seamless audio stream so OutputStream never flickers or drops syllables!
-                        self.enqueue_speech(reply_text, speech_ep)
+                        if not streamed_spoken_any:
+                            self.enqueue_speech(reply_text, speech_ep)
                     break
 
                 working_msgs.append({"role": "assistant", "content": "", "tool_calls": tool_calls})
@@ -2926,6 +3125,8 @@ class LocalAIApp:
                         except Exception:
                             fn_args = {}
                     tool_result = self.execute_tool(fn_name, fn_args)
+                    if any(err in tool_result.lower() for err in ("не удалось", "не найден", "не нашла", "ошибка", "внимание:")):
+                        self.play_earcon("error")
                     verified_results.append(tool_result.split("\n")[0])
                     working_msgs.append({"role": "tool", "content": tool_result})
                     if fn_name in ("search_web_answer", "inspect_screen") or "не найдена на экране" in tool_result.lower():
@@ -2941,6 +3142,7 @@ class LocalAIApp:
 
         except Exception as exc:
             if gen_ep == self.gen_epoch:
+                self.play_earcon("error")
                 self.ui(lambda e=exc: self.append_text(f"\n[Ошибка ИИ: {e}]\n\n", "system"))
         finally:
             if gen_ep == self.gen_epoch:
@@ -3134,7 +3336,7 @@ class LocalAIApp:
             if not interrupted:
                 self.mute_mic_until = time.time() + 0.45
             self.recent_spoken.append((time.time(), clean.lower()))
-            if ep == self.speech_epoch:
+            if ep == self.speech_epoch and self.tts_queue.empty():
                 self.is_speaking = False
 
     def _extract_non_echo_user_speech(self, heard: str) -> str:
@@ -3305,27 +3507,73 @@ class LocalAIApp:
 
     def _ensure_whisper(self):
         if self.whisper_model is None:
-            self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
+            cuda_loaded = False
+            try:
+                # Register CUDA 12 runtime DLL dir if present (e.g. nvidia-cublas-cu12 or local Ollama CUDA libs)
+                local_app = os.environ.get("LOCALAPPDATA", "")
+                for dll_dir in (
+                    os.path.join(local_app, "Programs", "Ollama", "lib", "ollama"),
+                    os.path.join(local_app, "Programs", "Ollama", "lib", "ollama", "cuda_v12"),
+                ):
+                    if os.path.isfile(os.path.join(dll_dir, "cublas64_12.dll")):
+                        try:
+                            os.add_dll_directory(dll_dir)
+                            os.environ["PATH"] = dll_dir + os.pathsep + os.environ.get("PATH", "")
+                        except Exception:
+                            pass
+                import ctranslate2
+                if ctranslate2.get_cuda_device_count() > 0:
+                    dummy = np.zeros(3200, dtype=np.float32)
+                    for ctype in ("float16", "int8_float16", "int8"):
+                        try:
+                            cand = WhisperModel("small", device="cuda", compute_type=ctype)
+                            # Force lazy cuBLAS/cuDNN load test so missing cublas64_12.dll falls back cleanly to CPU
+                            segs, _ = cand.transcribe(dummy, language="ru", beam_size=1, vad_filter=False)
+                            list(segs)
+                            self.whisper_model = cand
+                            self._whisper_on_cuda = True
+                            cuda_loaded = True
+                            break
+                        except Exception:
+                            continue
+            except Exception:
+                pass
+            if not cuda_loaded:
+                self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
+                self._whisper_on_cuda = False
         return self.whisper_model
 
     def _transcribe_utterance(self, audio_np, started_at: float = 0.0, ended_at: float = 0.0, during_tts: bool = False) -> Utterance | None:
+        if audio_np is None or len(audio_np) == 0:
+            return None
+        # Peak normalization (capped at 6x gain so quiet voice is boosted cleanly without amplifying dead silence)
+        peak = float(np.max(np.abs(audio_np)))
+        if peak > 1e-4:
+            audio_np = (audio_np * min(6.0, 0.88 / peak)).astype(np.float32)
+
         wm = self._ensure_whisper()
+        name_hint = self.settings.get("name", "Алекса")
+        prompt_bias = (
+            f"{name_hint}, открой Хром, Стим, Дискорд, Телеграм, Блокнот, Антигравити, "
+            "нажми, кликни, закрой, сверни, напиши в чат, перечисли кнопки"
+        )
+        beam = 2 if self._whisper_on_cuda else 3
         segments, _ = wm.transcribe(
             audio_np,
             language="ru",
-            beam_size=1,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 180},
+            beam_size=beam,
+            vad_filter=False,
+            initial_prompt=prompt_bias,
             condition_on_previous_text=False,
-            no_speech_threshold=0.55,
+            no_speech_threshold=0.60,
         )
         valid_parts = []
         logprobs = []
         for seg in segments:
-            if getattr(seg, "no_speech_prob", 0.0) >= 0.58:
+            if getattr(seg, "no_speech_prob", 0.0) >= 0.62:
                 continue
             lp = float(getattr(seg, "avg_logprob", -0.5))
-            if lp < -1.05:
+            if lp < -1.35:
                 continue
             t = seg.text.strip()
             if t:
@@ -3333,6 +3581,10 @@ class LocalAIApp:
                 logprobs.append(lp)
         full_text = " ".join(valid_parts).strip()
         if not full_text or self._is_hallucination(full_text):
+            return None
+        # Guard against verbatim initial_prompt echo on pure non-speech noise
+        low_ft = full_text.lower()
+        if low_ft.count(",") >= 5 and "перечисли кнопки" in low_ft and "антигравити" in low_ft:
             return None
         avg_lp = sum(logprobs) / max(len(logprobs), 1)
         conf = round(min(1.0, max(0.0, math.exp(avg_lp))), 3)
@@ -3403,7 +3655,8 @@ class LocalAIApp:
                     time.sleep(0.10)
                     continue
                 try:
-                    audio_np, during_tts_probe, t_start, t_end = self._record_until_silence(max_seconds=16, silence_limit=0.95)
+                    sil_lim = 0.95 if self.dictation_mode else 0.60
+                    audio_np, during_tts_probe, t_start, t_end = self._record_until_silence(max_seconds=16, silence_limit=sil_lim)
                     if not self._wake_on or self.closing:
                         break
                     if audio_np is None:
