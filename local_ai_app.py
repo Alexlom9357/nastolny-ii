@@ -48,9 +48,20 @@ try:
     import numpy as np
     import sounddevice as sd
     from faster_whisper import WhisperModel
+    from faster_whisper.vad import get_vad_model
     VOICE_AVAILABLE = True
 except Exception:
+    get_vad_model = None
     VOICE_AVAILABLE = False
+
+try:
+    import uiautomation as uia
+    UIA_AVAILABLE = True
+except Exception:
+    uia = None
+    UIA_AVAILABLE = False
+
+from pipeline_types import ActionResult, Intent, ScreenEvent, UIElement, Utterance
 
 
 def _resolve_app_dirs():
@@ -505,7 +516,10 @@ class LocalAIApp:
         self.ui_queue = queue.Queue()
         self.piper_voices = {}
         self.whisper_model = None
+        self.vad_model = None
         self.recent_spoken = collections.deque(maxlen=10)
+        self.screen_buffer = collections.deque(maxlen=50)
+        self.pending_risky_intent = None
 
         # Continuous screen learning stores
         self.ui_map = self.load_json_dict(UI_MAP_FILE)
@@ -1373,10 +1387,87 @@ class LocalAIApp:
                 top_k = dict(sorted(topics.items(), key=lambda kv: kv[1], reverse=True)[:40])
                 self.habits["topics"] = top_k
 
+    def _uia_scan_elements(self, hwnd: int, max_nodes: int = 220, timeout_sec: float = 0.40) -> list[UIElement]:
+        """Fast in-memory Windows UI Automation tree scan (no screenshots, exact accessible names & coordinates)."""
+        if not UIA_AVAILABLE or not hwnd:
+            return []
+        interactive_types = {
+            "ButtonControl", "MenuItemControl", "TabItemControl", "HyperlinkControl",
+            "EditControl", "DocumentControl", "ComboBoxControl", "CheckBoxControl",
+            "RadioButtonControl", "ListItemControl", "SplitButtonControl",
+        }
+        results: list[UIElement] = []
+        deadline = time.time() + timeout_sec
+        try:
+            with uia.UIAutomationInitializerInThread():
+                root_ctrl = uia.ControlFromHandle(int(hwnd))
+                if not root_ctrl:
+                    return []
+                stack = [(root_ctrl, 0)]
+                visited = 0
+                while stack and visited < max_nodes and time.time() < deadline:
+                    ctrl, depth = stack.pop()
+                    visited += 1
+                    try:
+                        ctype = ctrl.ControlTypeName
+                        if ctype in interactive_types:
+                            name = (ctrl.Name or "").strip()
+                            if not name and ctype in ("EditControl", "DocumentControl"):
+                                name = (ctrl.AutomationId or "поле ввода").strip()
+                            if name and len(name) <= 80:
+                                rect = ctrl.BoundingRectangle
+                                w = rect.right - rect.left
+                                h = rect.bottom - rect.top
+                                if w >= 8 and h >= 8:
+                                    cx = int(rect.left + w // 2)
+                                    cy = int(rect.top + h // 2)
+                                    results.append(
+                                        UIElement(
+                                            name=name,
+                                            x=cx,
+                                            y=cy,
+                                            via="uia",
+                                            control_type=ctype,
+                                            hwnd=int(hwnd),
+                                        )
+                                    )
+                        if depth < 5:
+                            children = ctrl.GetChildren()
+                            if children:
+                                for ch in reversed(children):
+                                    stack.append((ch, depth + 1))
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return results
+
+    def _learn_from_uia(self, hwnd: int, proc: str, title: str, elements: list[UIElement]):
+        if not title or "Настольный ИИ" in title or title == "Program Manager" or not elements:
+            return
+        app_key = proc or title.split(" - ")[-1].strip().lower()[:40]
+        if not app_key:
+            return
+        rect = _get_window_rect(hwnd)
+        app_map = self.ui_map.setdefault(app_key, {})
+        now = time.time()
+        for el in elements:
+            rx, ry = 0.5, 0.5
+            if rect:
+                lx, ty, rw, rh = rect
+                if lx <= el.x <= lx + rw and ty <= el.y <= ty + rh:
+                    rx = round((el.x - lx) / max(rw, 1), 4)
+                    ry = round((el.y - ty) / max(rh, 1), 4)
+            key_low = el.name.lower()
+            app_map[key_low] = {"text": el.name, "x": el.x, "y": el.y, "rx": rx, "ry": ry, "ts": now}
+            if el.control_type in ("EditControl", "DocumentControl") and (
+                any(h in key_low for h in CHAT_INPUT_HINTS) or ry > 0.45
+            ):
+                app_map["__chat_input__"] = {"text": el.name, "x": el.x, "y": el.y, "rx": rx, "ry": ry, "ts": now}
+
     def _screen_observer_loop(self):
-        """Continuous offline screen watcher: tracks active window, learns user habits & UI button/chat coordinates."""
-        last_ocr_ts = 0.0
-        last_seen_title = ""
+        """Event-driven lightweight screen buffer: records ScreenEvent via UIA ONLY when foreground window changes (no 24/7 VLM/OCR stream)."""
+        last_key = (0, "")
         save_counter = 0
         try:
             while self._vision_on and not self.closing:
@@ -1384,29 +1475,35 @@ class LocalAIApp:
                     user32 = ctypes.windll.user32
                     fg_hwnd = int(user32.GetForegroundWindow() or 0)
                     if fg_hwnd:
-                        proc = _get_hwnd_process_name(fg_hwnd)
                         buf = ctypes.create_unicode_buffer(256)
                         user32.GetWindowTextW(fg_hwnd, buf, 256)
                         title = buf.value.strip()
                         if title and "Настольный ИИ" not in title and title != "Program Manager":
                             self.last_target_hwnd = fg_hwnd
-                            self._record_user_habit(proc, title)
-
-                            now = time.time()
-                            title_changed = title != last_seen_title
-                            if (title_changed and now - last_ocr_ts >= 3.0) or (now - last_ocr_ts >= 11.0):
-                                if not self.finger_tracking:
-                                    self.scan_screen_ocr(exclude_self=True)
-                                    last_ocr_ts = time.time()
-                                    last_seen_title = title
-                                    save_counter += 1
-                                    if save_counter >= 3:
-                                        save_counter = 0
-                                        self.save_json_dict(UI_MAP_FILE, self.ui_map)
-                                        self.save_json_dict(HABITS_FILE, self.habits)
+                            cur_key = (fg_hwnd, title)
+                            if cur_key != last_key and not self.finger_tracking:
+                                last_key = cur_key
+                                proc = _get_hwnd_process_name(fg_hwnd)
+                                self._record_user_habit(proc, title)
+                                uia_els = self._uia_scan_elements(fg_hwnd)
+                                self._learn_from_uia(fg_hwnd, proc, title, uia_els)
+                                self.screen_buffer.append(
+                                    ScreenEvent(
+                                        ts=time.time(),
+                                        hwnd=fg_hwnd,
+                                        proc=proc,
+                                        title=title,
+                                        elements=tuple(uia_els[:60]),
+                                    )
+                                )
+                                save_counter += 1
+                                if save_counter >= 4:
+                                    save_counter = 0
+                                    self.save_json_dict(UI_MAP_FILE, self.ui_map)
+                                    self.save_json_dict(HABITS_FILE, self.habits)
                 except Exception:
                     pass
-                time.sleep(3.5)
+                time.sleep(1.0)
         finally:
             self.vision_thread_running = False
 
@@ -1655,14 +1752,27 @@ class LocalAIApp:
         return True
 
     def _find_chat_input_coords(self, hwnd: int):
-        """Find chat/message input box coordinates inside target window using live OCR or learned UI map."""
+        """Find chat/message input box coordinates inside target window via UIA EditControl -> OCR -> learned UI map."""
         proc = _get_hwnd_process_name(hwnd)
-        # Pure editors already focus caret inside document when window activates
         if proc in ("notepad.exe", "winword.exe", "excel.exe", "cmd.exe", "powershell.exe", "windowsterminal.exe"):
             return None
 
         rect = _get_window_rect(hwnd)
-        # 1. Check fresh/cached OCR items inside this window
+
+        # 1. Windows UI Automation: exact EditControl / DocumentControl bounding rectangle
+        uia_els = self._uia_scan_elements(hwnd)
+        edit_candidates = []
+        for el in uia_els:
+            if el.control_type in ("EditControl", "DocumentControl"):
+                nl = el.name.lower()
+                priority = 2 if any(h in nl for h in CHAT_INPUT_HINTS) else 1
+                edit_candidates.append((priority, el.y, el.x))
+        if edit_candidates:
+            edit_candidates.sort(reverse=True)
+            _, ey, ex = edit_candidates[0]
+            return (ex, ey)
+
+        # 2. Check fresh/cached OCR items inside this window
         scan = self.latest_screen_cache.get("scan")
         if not scan or (time.time() - self.latest_screen_cache.get("ts", 0) > 4.0) or self.latest_screen_cache.get("hwnd") != hwnd:
             scan = self.scan_screen_ocr(exclude_self=True)
@@ -1683,7 +1793,7 @@ class LocalAIApp:
         if best_item:
             return best_item
 
-        # 2. Check learned UI map for this app's chat input box!
+        # 3. Check learned UI map for this app's chat input box
         app_map = self.ui_map.get(proc, {})
         learned_chat = app_map.get("__chat_input__")
         if isinstance(learned_chat, dict):
@@ -1693,10 +1803,83 @@ class LocalAIApp:
             if "x" in learned_chat and "y" in learned_chat:
                 return (int(learned_chat["x"]), int(learned_chat["y"]))
 
-        # 3. Smart bottom-center chat bar fallback for dedicated messengers (Telegram, Discord, WhatsApp)
+        # 4. Smart bottom-center chat bar fallback for dedicated messengers
         if rect and proc in ("telegram.exe", "discord.exe", "whatsapp.exe", "viber.exe"):
             lx, ty, rw, rh = rect
             return (int(lx + rw * 0.62), int(ty + rh - 42))
+
+        return None
+
+    def locate(self, target: str, hwnd: int = 0) -> UIElement | None:
+        """Cascade UI locator: Spatial shortcuts -> Windows UI Automation -> Offline OCR -> Learned UI Map."""
+        t_clean = (target or "").strip()
+        if not t_clean:
+            return None
+        t_low = t_clean.lower()
+        sw, sh = pyautogui.size() if pyautogui else (1920, 1080)
+        target_hwnd = int(hwnd or self.last_target_hwnd or ctypes.windll.user32.GetForegroundWindow() or 0)
+
+        # 0. Spatial targets
+        if t_low in ("пуск", "меню пуск", "start"):
+            return UIElement(name="Меню Пуск", x=24, y=sh - 20, via="spatial", hwnd=target_hwnd)
+        if t_low in ("крестик", "закрыть окно"):
+            rect = _get_window_rect(target_hwnd)
+            cx, cy = (rect[0] + rect[2] - 18, rect[1] + 16) if rect else (sw - 18, 16)
+            return UIElement(name="Крестик окна", x=cx, y=cy, via="spatial", hwnd=target_hwnd)
+        if t_low in ("поле чата", "поле сообщения", "чат", "ввод сообщения", "написать сообщение"):
+            coords = self._find_chat_input_coords(target_hwnd)
+            if coords:
+                return UIElement(name="Поле чата", x=coords[0], y=coords[1], via="uia", control_type="EditControl", hwnd=target_hwnd)
+
+        queries = [t_low, translit_ru_to_en(t_low)]
+        if t_low in UI_SYNONYMS:
+            queries.extend(UI_SYNONYMS[t_low])
+
+        # 1. Primary: Windows UI Automation (exact accessible control bounds, works without screenshots!)
+        uia_candidates = self._uia_scan_elements(target_hwnd)
+        if not uia_candidates and self.screen_buffer and self.screen_buffer[-1].hwnd == target_hwnd:
+            uia_candidates = list(self.screen_buffer[-1].elements)
+        best_el = None
+        best_score = 0.0
+        for el in uia_candidates:
+            sc = self._score_ocr_item(el.name, queries)
+            if sc > best_score:
+                best_score = sc
+                best_el = UIElement(
+                    name=el.name, x=el.x, y=el.y, via="uia",
+                    control_type=el.control_type, hwnd=el.hwnd, score=round(sc, 3),
+                )
+        if best_el and best_score >= 0.72:
+            return best_el
+
+        # 2. Fallback: Offline Windows OCR (`screen_ocr.ps1`)
+        scan = self.scan_screen_ocr(exclude_self=True)
+        for it in scan.get("items", []):
+            sc = self._score_ocr_item(it["text"], queries)
+            if sc > best_score:
+                best_score = sc
+                best_el = UIElement(name=it["text"], x=int(it["x"]), y=int(it["y"]), via="ocr", hwnd=target_hwnd, score=round(sc, 3))
+        if best_el and best_score >= 0.68:
+            return best_el
+
+        # 3. Fallback: Learned UI Map (`ui_map.json`) with window-relative coordinates
+        act_proc = _get_hwnd_process_name(target_hwnd) or scan.get("active_proc", "")
+        rect = _get_window_rect(target_hwnd)
+        app_map = self.ui_map.get(act_proc, {})
+        for k_low, entry in app_map.items():
+            if k_low.startswith("__") or not isinstance(entry, dict):
+                continue
+            sc = self._score_ocr_item(entry.get("text", k_low), queries)
+            if sc > best_score:
+                best_score = sc
+                if rect and "rx" in entry and "ry" in entry:
+                    ex = int(rect[0] + entry["rx"] * rect[2])
+                    ey = int(rect[1] + entry["ry"] * rect[3])
+                else:
+                    ex, ey = int(entry.get("x", 0)), int(entry.get("y", 0))
+                best_el = UIElement(name=entry.get("text", k_low), x=ex, y=ey, via="learned", hwnd=target_hwnd, score=round(sc, 3))
+        if best_el and best_score >= 0.68:
+            return best_el
 
         return None
 
@@ -2095,14 +2278,18 @@ class LocalAIApp:
                 return f"Интернет недоступен или ошибка поиска: {exc}"
 
         if name == "inspect_screen":
-            self.ui(lambda: self.append_text("[Сканирую экран (офлайн OCR)...]\n", "system"))
+            self.ui(lambda: self.append_text("[Анализирую экран (UI Automation + офлайн OCR)...]\n", "system"))
+            hwnd = self._activate_last_or_previous_window()
+            uia_els = self._uia_scan_elements(hwnd)
+            uia_names = list(dict.fromkeys(f"{e.name} [{e.control_type.replace('Control', '')}]" for e in uia_els))[:30]
             scan = self.scan_screen_ocr(exclude_self=True)
             lines = [it["text"] for it in scan["items"] if it["kind"] == "line"]
-            unique_lines = list(dict.fromkeys(lines))[:35]
+            unique_lines = list(dict.fromkeys(lines))[:25]
             report = (
                 f"Активное окно: {scan['active_window'] or 'нет'}\n"
                 f"Открытые окна: {', '.join(scan['open_windows']) or 'нет'}\n"
-                f"Видимый текст и элементы на экране:\n" + ("\n".join(f"- {l}" for l in unique_lines) if unique_lines else "текст не обнаружен")
+                f"Доступные кнопки и элементы (UIA): {', '.join(uia_names) or 'нет'}\n"
+                f"Видимый текст (OCR):\n" + ("\n".join(f"- {l}" for l in unique_lines) if unique_lines else "текст не обнаружен")
             )
             return report
 
@@ -2113,112 +2300,45 @@ class LocalAIApp:
             hover_only = bool(args.get("hover_only", False))
             if not target or pyautogui is None:
                 return "Не указан элемент на экране."
-            self.ui(lambda t=target: self.append_text(f"[Ищу на экране '{t}' и навожу стрелку мыши...]\n", "system"))
+            self.ui(lambda t=target: self.append_text(f"[Ищу элемент '{t}' (UIA -> OCR) и навожу мышь...]\n", "system"))
 
-            t_low = target.lower()
-            # Spatial shortcuts ("крестик", "поле чата", "меню пуск", "центр")
-            sw, sh = pyautogui.size()
-            if t_low in ("пуск", "меню пуск", "start"):
-                self._smooth_move_mouse(24, sh - 20, 0.42)
-                if not hover_only:
-                    pyautogui.click(24, sh - 20)
-                msg = "Навела мышку и нажала на меню Пуск."
-                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
-                return msg
-            if t_low in ("крестик", "закрыть окно"):
-                hwnd = self._activate_last_or_previous_window()
-                rect = _get_window_rect(hwnd)
-                cx, cy = (rect[0] + rect[2] - 18, rect[1] + 16) if rect else (sw - 18, 16)
-                self._smooth_move_mouse(cx, cy, 0.42)
-                if not hover_only:
-                    pyautogui.click(cx, cy)
-                msg = f"Навела мышку на крестик ({cx}, {cy}) и закрыла окно."
-                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
-                return msg
-            if t_low in ("поле чата", "поле сообщения", "чат", "ввод сообщения", "написать сообщение"):
-                hwnd = self._activate_last_or_previous_window()
-                coords = self._find_chat_input_coords(hwnd)
-                if coords:
-                    self._smooth_move_mouse(coords[0], coords[1], 0.42)
-                    if not hover_only:
-                        pyautogui.click(coords[0], coords[1])
-                    msg = f"Навела мышку и нажала на поле чата ({coords[0]}, {coords[1]})."
-                    self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
-                    return msg
+            hwnd = self._activate_last_or_previous_window()
+            elem = self.locate(target, hwnd=hwnd)
 
-            # Build bilingual + synonym search queries
-            queries = [t_low, translit_ru_to_en(t_low)]
-            if t_low in UI_SYNONYMS:
-                queries.extend(UI_SYNONYMS[t_low])
-
-            scan = self.scan_screen_ocr(exclude_self=True)
-            best_match = None
-            best_score = 0.0
-            for it in scan["items"]:
-                score = self._score_ocr_item(it["text"], queries)
-                if score > best_score:
-                    best_score = score
-                    best_match = it
-
-            # Fallback 2: Check learned UI map for active application!
-            if best_match is None or best_score < 0.68:
-                act_proc = scan.get("active_proc", "")
-                act_hwnd = scan.get("active_hwnd", 0) or self.last_target_hwnd
-                rect = _get_window_rect(act_hwnd)
-                app_map = self.ui_map.get(act_proc, {})
-                for k_low, entry in app_map.items():
-                    if k_low.startswith("__") or not isinstance(entry, dict):
-                        continue
-                    score = self._score_ocr_item(entry.get("text", k_low), queries)
-                    if score > best_score:
-                        best_score = score
-                        if rect and "rx" in entry and "ry" in entry:
-                            ex = int(rect[0] + entry["rx"] * rect[2])
-                            ey = int(rect[1] + entry["ry"] * rect[3])
-                        else:
-                            ex, ey = int(entry.get("x", 0)), int(entry.get("y", 0))
-                        best_match = {"text": entry.get("text", k_low), "x": ex, "y": ey}
-
-            # Fallback 3: Minimize own window briefly if Alexa might be covering the target button
             minimized_self = False
-            if (best_match is None or best_score < 0.68) and not self.closing:
+            if elem is None and not self.closing:
                 try:
                     self.ui(self.root.iconify)
                     minimized_self = True
-                    time.sleep(0.35)
-                    scan = self.scan_screen_ocr(exclude_self=False)
-                    for it in scan["items"]:
-                        score = self._score_ocr_item(it["text"], queries)
-                        if score > best_score:
-                            best_score = score
-                            best_match = it
+                    time.sleep(0.30)
+                    elem = self.locate(target, hwnd=hwnd)
                 except Exception:
                     pass
 
-            if best_match and best_score >= 0.68:
-                cx, cy = int(best_match["x"]), int(best_match["y"])
-                self._smooth_move_mouse(cx, cy, duration=0.45)
+            if elem is not None:
+                self._smooth_move_mouse(elem.x, elem.y, duration=0.42)
                 if not hover_only:
                     if right:
-                        pyautogui.rightClick(cx, cy)
+                        pyautogui.rightClick(elem.x, elem.y)
                     elif dbl:
-                        pyautogui.doubleClick(cx, cy)
+                        pyautogui.doubleClick(elem.x, elem.y)
                     else:
-                        pyautogui.click(cx, cy)
-                time.sleep(0.50)
+                        pyautogui.click(elem.x, elem.y)
+                time.sleep(0.35)
                 if minimized_self:
                     self.ui(self.root.deiconify)
                 verb = "Навела мышку на" if hover_only else "Навела мышку и нажала на"
-                msg = f"{verb} '{best_match['text']}' ({cx}, {cy})."
+                msg = f"{verb} '{elem.name}' ({elem.x}, {elem.y}, источник: {elem.via})."
                 self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
                 return msg
 
             if minimized_self:
                 self.ui(self.root.deiconify)
-            visible = list(dict.fromkeys(it["text"] for it in scan["items"] if it["kind"] == "line"))[:16]
+            uia_els = self._uia_scan_elements(hwnd)
+            avail = list(dict.fromkeys(e.name for e in uia_els))[:15]
             msg = f"Кнопка '{target}' не найдена на экране."
             self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
-            return msg + f" Видимые элементы: {', '.join(visible) or 'нет текстовых кнопок'}."
+            return msg + f" Доступные элементы окна: {', '.join(avail) or 'не обнаружены'}."
 
         if name == "window_and_media_control":
             if pyautogui is None:
@@ -2406,117 +2526,61 @@ class LocalAIApp:
         pattern = rf"^(?:(?:{name_low}|алекса|алекс|слушай|эй|ну|ну-ка|хорошо|ладно|окей|ок|давай|пожалуйста|плиз|теперь|сейчас)[,!\s]+)+"
         return re.sub(pattern, "", low).strip()
 
-    def process_user_input(self, prompt: str):
-        prompt = prompt.strip()
-        if not prompt:
-            return
+    _RISKY_RE = re.compile(
+        r"\b(удали|удалить|очисти корзину|форматир|выключи компьютер|перезагрузи компьютер|оплати|оплатить|купи|купить)\b",
+        re.IGNORECASE,
+    )
 
-        self.stop_speaking()
-        self.gen_epoch += 1
-        my_gen_epoch = self.gen_epoch
-        my_speech_epoch = self.speech_epoch
-
+    def route(self, utt: Utterance) -> Intent:
+        """Deterministic Intent Router: maps Utterance -> typed Intent (falling back to source='llm' when needed)."""
+        prompt = utt.text.strip()
         low = prompt.lower().strip(" .!?,")
         cmd = self._strip_polite_prefix(low)
+        is_risky = bool(self._RISKY_RE.search(cmd))
 
-        # 0. Live Hands-Free Dictation Mode handling
+        # 0. Pending risky confirmation gate ("да" / "отмена")
+        if self.pending_risky_intent is not None:
+            if cmd in ("да", "подтверждаю", "выполняй", "точно", "давай"):
+                return Intent(kind="confirm")
+            if cmd in ("нет", "отмена", "отменить", "не надо", "стоп"):
+                return Intent(kind="cancel")
+
+        # 1. Live Dictation Mode
         if self.dictation_mode:
             if any(k in cmd for k in ("стоп диктовка", "выключи диктовку", "отключи диктовку", "закончить диктовку", "обычный режим")):
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                res = self.execute_tool("window_and_media_control", {"action": "dictation_off"})
-                self.enqueue_speech(res, my_speech_epoch)
-                return
-            if pyautogui is not None:
-                self._activate_last_or_previous_window()
-                if cmd in ("отправь", "отправить", "энтер", "enter", "нажми энтер"):
-                    pyautogui.press("enter")
-                    self.append_text("[Диктовка: отправлено (Enter)]\n", "system")
-                elif cmd in ("новая строка", "абзац", "перенос строки"):
-                    pyautogui.hotkey("shift", "enter")
-                    self.append_text("[Диктовка: новая строка]\n", "system")
-                elif cmd in ("сотри", "отмени", "удали последнее"):
-                    pyautogui.hotkey("ctrl", "z")
-                    self.append_text("[Диктовка: отмена]\n", "system")
-                elif cmd in ("очисти всё", "стереть всё"):
-                    pyautogui.hotkey("ctrl", "a")
-                    pyautogui.press("backspace")
-                    self.append_text("[Диктовка: поле очищено]\n", "system")
-                else:
-                    self._insert_text(self.last_target_hwnd, " " + prompt)
-                    self.append_text(f"[Диктовка -> чат]: {prompt}\n", "system")
-                return
+                return Intent(kind="window_media", target="dictation_off")
+            return Intent(kind="dictate", text=prompt, target=cmd)
 
-        # 1. Instant 0ms stop/silence command
+        # 2. Instant Stop
         if cmd in ("стоп", "тихо", "замолчи", "хватит", "пауза голоса", "заткнись"):
-            self.is_generating = False
-            self.send_btn.config(state=tk.NORMAL, text="Отправить")
-            self.append_text(f"Вы: {prompt}\n", "user")
-            self.append_text("[Озвучка остановлена]\n\n", "system")
-            return
+            return Intent(kind="stop")
 
-        # 2. Dictation mode activation
+        # 3. Dictation on
         if any(k in cmd for k in ("включи диктовку", "включить диктовку", "режим диктовки", "начни диктовку")):
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            res = self.execute_tool("window_and_media_control", {"action": "dictation_on"})
-            self.enqueue_speech(res, my_speech_epoch)
-            return
+            return Intent(kind="window_media", target="dictation_on")
 
-        # 3. Instant 0ms control mode switches (guarded against multi-comma lists)
+        # 4. Control Mode switches
         if low.count(",") <= 1:
             if "ручное управление" in cmd:
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                res = self.execute_tool("switch_control_mode", {"mode": "manual"})
-                self.enqueue_speech(res, my_speech_epoch)
-                return
+                return Intent(kind="mode", target="manual")
             if any(k in cmd for k in ("выключи управление голосом", "отключи управление голосом", "выключи голосовое управление", "отключи голосовое управление", "выключи голос", "отключи голос")):
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                self.set_wake_state(False)
-                self.append_text("[Голосовое управление выключено]\n\n", "system")
-                self.enqueue_speech("Голосовое управление выключено.", my_speech_epoch)
-                return
+                return Intent(kind="mode", target="voice_off")
             if any(k in cmd for k in (
                 "полное управление голосом", "включи управление голосом", "включить голосовое управление",
                 "включи голосовое управление", "включение голосового управления", "управление голосом", "голосовое управление",
             )):
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                res = self.execute_tool("switch_control_mode", {"mode": "voice"})
-                self.enqueue_speech(res, my_speech_epoch)
-                return
+                return Intent(kind="mode", target="voice")
             if any(k in cmd for k in ("выключи жесты", "отключи жесты", "отключить управление жестами", "выключить управление жестами", "хватит следить", "останови жесты")):
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                self.finger_tracking = False
-                self.append_text("[Управление жестами выключено]\n\n", "system")
-                self.enqueue_speech("Управление жестами выключено.", my_speech_epoch)
-                return
+                return Intent(kind="mode", target="gestures_off")
             if any(k in cmd for k in ("управление жестами", "включи жесты", "включить управление жестами", "следи за пальцем", "следи за рукой")):
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                res = self.execute_tool("switch_control_mode", {"mode": "gestures"})
-                self.enqueue_speech(res, my_speech_epoch)
-                return
+                return Intent(kind="mode", target="gestures")
 
-        # 4. Instant 0ms select/focus window
+        # 5. Focus / select window
         m_focus = re.match(r"^(?:выбери|выбрать|переключи(?:сь)?\s+на|активируй)\s+(?:окно\s+|программу\s+|приложение\s+|чат\s+)?([а-яa-z0-9\s._-]{2,40})$", cmd)
         if m_focus:
-            target_win = m_focus.group(1).strip()
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=("window_and_media_control", {"action": "focus_window", "target": target_win}, my_speech_epoch),
-                daemon=True,
-            ).start()
-            return
+            return Intent(kind="focus_window", target=m_focus.group(1).strip())
 
-        # 5. Instant 0ms targeted chat typing ("напиши в телеграме привет и отправь", "напиши в чат привет мир")
+        # 6. Targeted chat typing
         m_chat_app = re.match(
             r"^(?:напиши|отправь(?:\s+сообщение)?)\s+в\s+(телеграм[е]?|дискорд[е]?|хром[е]?|браузер[е]?|антигравити|блокнот[е]?|стим[е]?|ватсап[е]?)\s+(.+)$",
             cmd,
@@ -2528,16 +2592,7 @@ class LocalAIApp:
             if re.search(r"\s+и\s+(?:отправь|нажми\s+энтер|нажми\s+enter)$", raw_val):
                 raw_val = re.sub(r"\s+и\s+(?:отправь|нажми\s+энтер|нажми\s+enter)$", "", raw_val).strip()
                 send_after = True
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=("write_in_chat", {"text": raw_val, "target_app": app_target, "send": send_after}, my_speech_epoch),
-                daemon=True,
-            ).start()
-            return
+            return Intent(kind="type", target=app_target, text=raw_val, send=send_after, risky=is_risky)
 
         m_type = re.match(r"^(?:напиши(?:\s+в\s+чат[е]?|\s+сообщение|\s+текст)?|напечатай(?:\s+текст)?|введи\s+текст|отправь\s+в\s+чат[е]?)\s+(.+)$", cmd)
         if m_type:
@@ -2546,145 +2601,204 @@ class LocalAIApp:
             if re.search(r"\s+и\s+(?:отправь|нажми\s+энтер|нажми\s+enter)$", raw_val):
                 raw_val = re.sub(r"\s+и\s+(?:отправь|нажми\s+энтер|нажми\s+enter)$", "", raw_val).strip()
                 send_after = True
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=("write_in_chat", {"text": raw_val, "send": send_after}, my_speech_epoch),
-                daemon=True,
-            ).start()
-            return
+            return Intent(kind="type", text=raw_val, send=send_after, risky=is_risky)
 
-        # 6. Instant 0ms screen button clicking / hovering ("нажми на кнопку играть", "кликни по отправить", "наведи мышку на настройки")
+        # 7. Screen click / hover (UIA -> OCR -> Learned)
         m_click = re.match(r"^(?:нажми|кликни|щёлкни)(?:\s+мышкой)?(?:\s+на|\s+по)?(?:\s+кнопк[уе]|\s+надпис[ьи]|\s+ссылк[уе])?\s+(.+)$", cmd)
         if m_click and not any(k in cmd for k in ("клавиш", "энтер", "enter", "пробел", "эскейп")):
             target_btn = m_click.group(1).strip(" \"'«»")
             if target_btn and target_btn not in ("мышкой", "правой кнопкой", "дважды"):
-                self.append_text("Вы: ", "user")
-                self.append_text(prompt + "\n\n")
-                self.messages.append({"role": "user", "content": prompt})
-                self.is_generating = True
-                threading.Thread(
-                    target=self._run_verified_direct_tool,
-                    args=("click_on_screen", {"target_text": target_btn}, my_speech_epoch),
-                    daemon=True,
-                ).start()
-                return
+                return Intent(kind="click", target=target_btn, risky=is_risky)
 
         m_hover = re.match(r"^(?:наведи(?:\s+мышку|\s+мышь|\s+стрелку)?\s+на)\s+(.+)$", cmd)
         if m_hover:
-            target_btn = m_hover.group(1).strip(" \"'«»")
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=("click_on_screen", {"target_text": target_btn, "hover_only": True}, my_speech_epoch),
-                daemon=True,
-            ).start()
-            return
+            return Intent(kind="hover", target=m_hover.group(1).strip(" \"'«»"))
 
-        # 7. Instant 0ms open/close app
+        # 8. Open / close app
         m_direct_open = re.match(r"^(?:открой|открыть|открывай|запусти|запустить)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+|браузер\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
         if m_direct_open and not any(w in cmd for w in ("сайт", "истори", "ютуб", "youtube", "вкладк", "файл", "папк", "экран", "сериал", "видео")):
-            target_app = m_direct_open.group(1).strip()
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=("open_app", {"name": target_app}, my_speech_epoch),
-                daemon=True,
-            ).start()
-            return
+            return Intent(kind="open_app", target=m_direct_open.group(1).strip())
 
         m_direct_close = re.match(r"^(?:закрой|закрыть|закрывай)\s+(?:пожалуйста\s+)?(?:приложение\s+|программу\s+)?([а-яa-z0-9\s._-]{2,35})$", cmd)
         if m_direct_close and "вкладк" not in cmd:
-            target_app = m_direct_close.group(1).strip()
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=("close_app", {"name": target_app}, my_speech_epoch),
-                daemon=True,
-            ).start()
-            return
+            return Intent(kind="close_app", target=m_direct_close.group(1).strip(), risky=is_risky)
 
-        # 8. Instant 0ms quick media, window & mouse reflexes
-        quick_mouse = {
-            "мышь вверх": ("mouse_control", {"action": "move_up"}),
-            "мышку вверх": ("mouse_control", {"action": "move_up"}),
-            "мышь вниз": ("mouse_control", {"action": "move_down"}),
-            "мышку вниз": ("mouse_control", {"action": "move_down"}),
-            "мышь влево": ("mouse_control", {"action": "move_left"}),
-            "мышку влево": ("mouse_control", {"action": "move_left"}),
-            "мышь вправо": ("mouse_control", {"action": "move_right"}),
-            "мышку вправо": ("mouse_control", {"action": "move_right"}),
-            "мышь в центр": ("mouse_control", {"action": "move_center"}),
-            "клик": ("mouse_control", {"action": "click"}),
-            "кликни мышкой": ("mouse_control", {"action": "click"}),
-            "двойной клик": ("mouse_control", {"action": "double_click"}),
-            "правый клик": ("mouse_control", {"action": "right_click"}),
-            "зажми мышку": ("mouse_control", {"action": "mouse_down"}),
-            "отпусти мышку": ("mouse_control", {"action": "mouse_up"}),
-            "прокрути вниз": ("mouse_control", {"action": "scroll_down"}),
-            "листай вниз": ("mouse_control", {"action": "scroll_down"}),
-            "прокрути вверх": ("mouse_control", {"action": "scroll_up"}),
-            "листай вверх": ("mouse_control", {"action": "scroll_up"}),
-            "громче": ("window_and_media_control", {"action": "volume_up"}),
-            "сделай громче": ("window_and_media_control", {"action": "volume_up"}),
-            "тише": ("window_and_media_control", {"action": "volume_down"}),
-            "сделай тише": ("window_and_media_control", {"action": "volume_down"}),
-            "выключи звук": ("window_and_media_control", {"action": "mute"}),
-            "включи звук": ("window_and_media_control", {"action": "mute"}),
-            "без звука": ("window_and_media_control", {"action": "mute"}),
-            "сверни все окна": ("window_and_media_control", {"action": "minimize_all"}),
-            "покажи рабочий стол": ("window_and_media_control", {"action": "minimize_all"}),
-            "закрой вкладку": ("window_and_media_control", {"action": "close_tab"}),
-            "новая вкладка": ("window_and_media_control", {"action": "new_tab"}),
-            "следующая вкладка": ("window_and_media_control", {"action": "next_tab"}),
-            "предыдущая вкладка": ("window_and_media_control", {"action": "prev_tab"}),
-            "верни вкладку": ("window_and_media_control", {"action": "reopen_tab"}),
-            "на весь экран": ("window_and_media_control", {"action": "fullscreen"}),
-            "полноэкранный режим": ("window_and_media_control", {"action": "fullscreen"}),
-            "нажми энтер": ("window_and_media_control", {"action": "press_key", "value": "enter"}),
-            "отправь": ("window_and_media_control", {"action": "press_key", "value": "enter"}),
+        # 9. Quick mouse / window / media reflexes
+        quick_map = {
+            "мышь вверх": ("mouse", "move_up"),
+            "мышку вверх": ("mouse", "move_up"),
+            "мышь вниз": ("mouse", "move_down"),
+            "мышку вниз": ("mouse", "move_down"),
+            "мышь влево": ("mouse", "move_left"),
+            "мышку влево": ("mouse", "move_left"),
+            "мышь вправо": ("mouse", "move_right"),
+            "мышку вправо": ("mouse", "move_right"),
+            "мышь в центр": ("mouse", "move_center"),
+            "клик": ("mouse", "click"),
+            "кликни мышкой": ("mouse", "click"),
+            "двойной клик": ("mouse", "double_click"),
+            "правый клик": ("mouse", "right_click"),
+            "зажми мышку": ("mouse", "mouse_down"),
+            "отпусти мышку": ("mouse", "mouse_up"),
+            "прокрути вниз": ("mouse", "scroll_down"),
+            "листай вниз": ("mouse", "scroll_down"),
+            "прокрути вверх": ("mouse", "scroll_up"),
+            "листай вверх": ("mouse", "scroll_up"),
+            "громче": ("window_media", "volume_up"),
+            "сделай громче": ("window_media", "volume_up"),
+            "тише": ("window_media", "volume_down"),
+            "сделай тише": ("window_media", "volume_down"),
+            "выключи звук": ("window_media", "mute"),
+            "включи звук": ("window_media", "mute"),
+            "без звука": ("window_media", "mute"),
+            "сверни все окна": ("window_media", "minimize_all"),
+            "покажи рабочий стол": ("window_media", "minimize_all"),
+            "закрой вкладку": ("window_media", "close_tab"),
+            "новая вкладка": ("window_media", "new_tab"),
+            "следующая вкладка": ("window_media", "next_tab"),
+            "предыдущая вкладка": ("window_media", "prev_tab"),
+            "верни вкладку": ("window_media", "reopen_tab"),
+            "на весь экран": ("window_media", "fullscreen"),
+            "полноэкранный режим": ("window_media", "fullscreen"),
+            "нажми энтер": ("key", "enter"),
+            "отправь": ("key", "enter"),
         }
-        if cmd in quick_mouse:
-            t_name, t_args = quick_mouse[cmd]
-            self.append_text("Вы: ", "user")
-            self.append_text(prompt + "\n\n")
-            self.messages.append({"role": "user", "content": prompt})
-            self.is_generating = True
-            threading.Thread(
-                target=self._run_verified_direct_tool,
-                args=(t_name, t_args, my_speech_epoch),
-                daemon=True,
-            ).start()
+        if cmd in quick_map:
+            k_type, k_target = quick_map[cmd]
+            return Intent(kind=k_type, target=k_target)
+
+        return Intent(kind="chat", text=prompt, risky=is_risky, source="llm")
+
+    def execute(self, it: Intent, confirmed: bool = False) -> ActionResult:
+        """Safe Executor: enforces voice confirmation on risky intents and verifies post-action truth."""
+        if it.kind == "cancel":
+            self.pending_risky_intent = None
+            msg = "Действие отменено."
+            self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+            return ActionResult(ok=True, spoken=msg)
+
+        if it.kind == "confirm":
+            pending = self.pending_risky_intent
+            self.pending_risky_intent = None
+            if pending is None:
+                return ActionResult(ok=False, spoken="Нет ожидающих подтверждения действий.")
+            return self.execute(pending, confirmed=True)
+
+        if it.risky and not confirmed:
+            self.pending_risky_intent = it
+            desc = it.target or it.text
+            msg = f"Подтвердите потенциально опасное действие ({desc}). Скажите 'да' или 'отмена'."
+            self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+            return ActionResult(ok=False, spoken=msg, risky=True)
+
+        if it.kind == "dictate":
+            if pyautogui is None:
+                return ActionResult(ok=False, spoken="")
+            self._activate_last_or_previous_window()
+            cmd = it.target
+            if cmd in ("отправь", "отправить", "энтер", "enter", "нажми энтер"):
+                pyautogui.press("enter")
+                self.ui(lambda: self.append_text("[Диктовка: отправлено (Enter)]\n", "system"))
+            elif cmd in ("новая строка", "абзац", "перенос строки"):
+                pyautogui.hotkey("shift", "enter")
+                self.ui(lambda: self.append_text("[Диктовка: новая строка]\n", "system"))
+            elif cmd in ("сотри", "отмени", "удали последнее"):
+                pyautogui.hotkey("ctrl", "z")
+                self.ui(lambda: self.append_text("[Диктовка: отмена]\n", "system"))
+            elif cmd in ("очисти всё", "стереть всё"):
+                pyautogui.hotkey("ctrl", "a")
+                pyautogui.press("backspace")
+                self.ui(lambda: self.append_text("[Диктовка: поле очищено]\n", "system"))
+            else:
+                self._insert_text(self.last_target_hwnd, " " + it.text)
+                self.ui(lambda p=it.text: self.append_text(f"[Диктовка -> чат]: {p}\n", "system"))
+            return ActionResult(ok=True, spoken="")
+
+        if it.kind == "mode":
+            if it.target == "voice_off":
+                self.set_wake_state(False)
+                msg = "Голосовое управление выключено."
+                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                return ActionResult(ok=True, spoken=msg)
+            if it.target == "gestures_off":
+                self.finger_tracking = False
+                msg = "Управление жестами выключено."
+                self.ui(lambda m=msg: self.append_text(f"[{m}]\n\n", "system"))
+                return ActionResult(ok=True, spoken=msg)
+            res = self.execute_tool("switch_control_mode", {"mode": it.target})
+            return ActionResult(ok=True, spoken=res)
+
+        tool_dispatch = {
+            "open_app": ("open_app", {"name": it.target}),
+            "close_app": ("close_app", {"name": it.target}),
+            "focus_window": ("window_and_media_control", {"action": "focus_window", "target": it.target}),
+            "type": ("write_in_chat", {"text": it.text, "target_app": it.target, "send": it.send}),
+            "click": ("click_on_screen", {"target_text": it.target, "double_click": it.double_click, "right_click": it.right_click}),
+            "hover": ("click_on_screen", {"target_text": it.target, "hover_only": True}),
+            "mouse": ("mouse_control", {"action": it.target}),
+            "window_media": ("window_and_media_control", {"action": it.target}),
+            "key": ("window_and_media_control", {"action": "press_key", "value": it.target}),
+        }
+        if it.kind in tool_dispatch:
+            t_name, t_args = tool_dispatch[it.kind]
+            res = self.execute_tool(t_name, t_args)
+            ok = not any(err in res.lower() for err in ("не удалось", "не найден", "не нашла", "ошибка", "внимание:"))
+            return ActionResult(ok=ok, spoken=res)
+
+        return ActionResult(ok=False, spoken="Неизвестное намерение.")
+
+    def process_user_input(self, prompt: str):
+        prompt = prompt.strip()
+        if not prompt:
+            return
+        now = time.time()
+        self._handle_utterance(Utterance(text=prompt, confidence=1.0, started_at=now, ended_at=now, during_tts=False))
+
+    def _handle_utterance(self, utt: Utterance):
+        prompt = utt.text.strip()
+        if not prompt:
             return
 
-        # 9. Full LLM reasoning & multi-step tool calling
+        self.stop_speaking()
+        self.gen_epoch += 1
+        my_gen_epoch = self.gen_epoch
+        my_speech_epoch = self.speech_epoch
+
+        intent = self.route(utt)
+
+        if intent.kind == "stop":
+            self.is_generating = False
+            self.send_btn.config(state=tk.NORMAL, text="Отправить")
+            self.append_text(f"Вы: {prompt}\n", "user")
+            self.append_text("[Озвучка остановлена]\n\n", "system")
+            return
+
+        if intent.kind == "dictate":
+            self.execute(intent)
+            return
+
         self.append_text("Вы: ", "user")
         self.append_text(prompt + "\n\n")
-        self.messages.append({"role": "user", "content": prompt})
-        self.save_history()
 
-        self.is_generating = True
-        self.send_btn.config(state=tk.DISABLED, text="Думаю...")
-        threading.Thread(target=self.query_ollama, args=(my_gen_epoch, my_speech_epoch, prompt), daemon=True).start()
-
-    def _run_verified_direct_tool(self, tool_name: str, tool_args: dict, speech_ep: int):
-        try:
-            res = self.execute_tool(tool_name, tool_args)
-            self.enqueue_speech(res, speech_ep)
-            self.messages.append({"role": "assistant", "content": res, "tool_turn": True})
+        if intent.kind == "chat" and not intent.risky:
+            self.messages.append({"role": "user", "content": prompt})
             self.save_history()
+            self.is_generating = True
+            self.send_btn.config(state=tk.DISABLED, text="Думаю...")
+            threading.Thread(target=self.query_ollama, args=(my_gen_epoch, my_speech_epoch, prompt), daemon=True).start()
+            return
+
+        self.messages.append({"role": "user", "content": prompt})
+        self.is_generating = True
+        threading.Thread(target=self._run_safe_intent, args=(intent, my_speech_epoch), daemon=True).start()
+
+    def _run_safe_intent(self, intent: Intent, speech_ep: int):
+        try:
+            res = self.execute(intent)
+            if res.spoken:
+                self.enqueue_speech(res.spoken, speech_ep)
+                self.messages.append({"role": "assistant", "content": res.spoken, "tool_turn": True})
+                self.save_history()
         finally:
             self.is_generating = False
 
@@ -3079,22 +3193,38 @@ class LocalAIApp:
             return True
         return any(h in low for h in WHISPER_HALLUCINATIONS)
 
-    def _record_until_silence(self, max_seconds=18, silence_limit=1.15, threshold=0.014):
+    def _ensure_vad(self):
+        if self.vad_model is None and get_vad_model is not None:
+            self.vad_model = get_vad_model()
+        return self.vad_model
+
+    def _frame_speech_prob(self, block_1024: "np.ndarray") -> float:
+        """Compute neural Silero VAD human-speech probability (0..1) on a 1024-sample (64ms @ 16kHz) frame."""
+        vad = self._ensure_vad()
+        if vad is None:
+            peak = float(np.max(np.abs(block_1024)))
+            return 0.8 if peak >= 0.015 else 0.0
+        try:
+            probs = vad(block_1024)
+            return float(np.max(probs))
+        except Exception:
+            return 0.0
+
+    def _record_until_silence(self, max_seconds=18, silence_limit=0.95, vad_threshold=0.45):
         """
-        Records real user speech WITHOUT ever falsely cutting off Alexa's loudspeaker voice when user is silent!
-        While `self.is_speaking`:
-        - Does NOT blindly call `stop_speaking()` on normal speaker volume!
-        - Collects a 1.35s verification window when mic hears sound during TTS and returns `(audio_np, True)`
-          so `_wake_loop` can verify via `_extract_non_echo_user_speech` whether the user actually spoke!
+        Silero ONNX Neural VAD recorder:
+        - Distinguishes genuine human speech from mouse clicks, keyboard taps, and fan hum.
+        - Never falsely interrupts Alexa's loudspeaker voice when user is silent (gathers non-destructive 1.3s probe).
         """
         fs = 16000
-        block_sec = 0.08
-        block_samples = int(fs * block_sec)
-        preroll = collections.deque(maxlen=7)
+        block_samples = 1024  # 2 x 512 Silero VAD windows = 64ms per block
+        block_sec = block_samples / float(fs)
+        preroll = collections.deque(maxlen=8)  # 0.51s pre-roll
         speech_chunks = []
         tts_probe_chunks = []
         silent_time = 0.0
         heard_speech = False
+        started_at = 0.0
         active_voice_frames = 0
         loud_shout_hits = 0
         max_blocks = int(max_seconds / block_sec)
@@ -3102,25 +3232,25 @@ class LocalAIApp:
         with sd.InputStream(samplerate=fs, channels=1, dtype="float32", blocksize=block_samples) as stream:
             for _ in range(max_blocks):
                 if self.closing:
-                    return None, False
+                    return None, False, 0.0, 0.0
                 data, _ = stream.read(block_samples)
                 block_np = np.squeeze(data).copy()
                 peak = float(np.max(np.abs(block_np)))
                 rms = float(np.sqrt(np.mean(block_np * block_np)))
+                s_prob = self._frame_speech_prob(block_np) if peak >= 0.005 else 0.0
 
-                # STATE 1: Alexa is currently speaking!
-                # NEVER interrupt on normal loudspeaker volume; only fast-cut on unmistakable close-mic shout (>2.8x speaker ceiling),
-                # otherwise gather a 1.35s non-destructive probe window to verify semantic non-echo speech via Whisper!
+                # STATE 1: Alexa is speaking -> non-destructive probe + extreme shout fast-cut
                 if self.is_speaking:
                     shout_rms_gate = max(0.16, self.learned_speaker_rms * 2.8)
-                    if rms > shout_rms_gate and peak > 0.44:
+                    if rms > shout_rms_gate and peak > 0.44 and s_prob >= 0.55:
                         loud_shout_hits += 1
                         preroll.append(block_np)
-                        if loud_shout_hits >= 4:  # 0.32s unmistakable close-mic loud voice
+                        if loud_shout_hits >= 5:
                             self.stop_speaking()
                             self.mute_mic_until = 0.0
                             heard_speech = True
-                            active_voice_frames = 4
+                            started_at = time.time() - (len(preroll) * block_sec)
+                            active_voice_frames = 5
                             speech_chunks.extend(preroll)
                             silent_time = 0.0
                             tts_probe_chunks.clear()
@@ -3128,38 +3258,40 @@ class LocalAIApp:
                     else:
                         loud_shout_hits = 0
 
-                    if peak >= threshold * 1.15 and rms >= threshold * 0.35:
+                    if s_prob >= vad_threshold:
                         tts_probe_chunks.append(block_np)
-                        if len(tts_probe_chunks) >= 17:  # ~1.36s non-destructive probe while Alexa keeps speaking!
-                            return np.concatenate(tts_probe_chunks), True
+                        if len(tts_probe_chunks) >= 20:  # ~1.28s probe window
+                            now = time.time()
+                            return np.concatenate(tts_probe_chunks), True, now - 1.28, now
                     elif tts_probe_chunks:
                         tts_probe_chunks.append(block_np)
-                        if len(tts_probe_chunks) >= 17:
-                            return np.concatenate(tts_probe_chunks), True
+                        if len(tts_probe_chunks) >= 20:
+                            now = time.time()
+                            return np.concatenate(tts_probe_chunks), True, now - 1.28, now
                     continue
 
-                # If TTS ended naturally while we had partial probe chunks (speaker echo tail), discard probe!
                 if tts_probe_chunks:
                     tts_probe_chunks.clear()
                     preroll.clear()
 
-                # STATE 2: Room-reverb tail (0.45s right after natural end of speech)
+                # STATE 2: Post-TTS reverb tail
                 if not heard_speech and time.time() < self.mute_mic_until:
                     preroll.clear()
                     continue
 
-                # STATE 3: Normal clean listening (rejects 1-frame mouse/keyboard clicks)
-                is_voice_frame = (peak >= threshold) and (rms >= threshold * 0.28)
+                # STATE 3: Neural VAD clean speech detection
+                is_voice = s_prob >= vad_threshold
                 if not heard_speech:
                     preroll.append(block_np)
-                    if is_voice_frame:
+                    if is_voice:
                         heard_speech = True
+                        started_at = time.time() - (len(preroll) * block_sec)
                         active_voice_frames = 1
                         speech_chunks.extend(preroll)
                         silent_time = 0.0
                 else:
                     speech_chunks.append(block_np)
-                    if peak >= threshold * 0.85 and rms >= threshold * 0.24:
+                    if s_prob >= (vad_threshold * 0.78):
                         active_voice_frames += 1
                         silent_time = 0.0
                     else:
@@ -3168,35 +3300,54 @@ class LocalAIApp:
                             break
 
         if not heard_speech or active_voice_frames < 3 or not speech_chunks:
-            return None, False
-        return np.concatenate(speech_chunks), False
+            return None, False, 0.0, 0.0
+        return np.concatenate(speech_chunks), False, started_at, time.time()
 
     def _ensure_whisper(self):
         if self.whisper_model is None:
-            self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8")
+            self.whisper_model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=4)
         return self.whisper_model
 
-    def _transcribe_clean(self, audio_np) -> str:
+    def _transcribe_utterance(self, audio_np, started_at: float = 0.0, ended_at: float = 0.0, during_tts: bool = False) -> Utterance | None:
         wm = self._ensure_whisper()
         segments, _ = wm.transcribe(
             audio_np,
             language="ru",
             beam_size=1,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 200},
+            vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 180},
             condition_on_previous_text=False,
             no_speech_threshold=0.55,
         )
         valid_parts = []
+        logprobs = []
         for seg in segments:
             if getattr(seg, "no_speech_prob", 0.0) >= 0.58:
                 continue
-            if getattr(seg, "avg_logprob", 0.0) < -1.05:
+            lp = float(getattr(seg, "avg_logprob", -0.5))
+            if lp < -1.05:
                 continue
             t = seg.text.strip()
             if t:
                 valid_parts.append(t)
-        return " ".join(valid_parts).strip()
+                logprobs.append(lp)
+        full_text = " ".join(valid_parts).strip()
+        if not full_text or self._is_hallucination(full_text):
+            return None
+        avg_lp = sum(logprobs) / max(len(logprobs), 1)
+        conf = round(min(1.0, max(0.0, math.exp(avg_lp))), 3)
+        now = time.time()
+        return Utterance(
+            text=full_text,
+            confidence=conf,
+            started_at=started_at or now,
+            ended_at=ended_at or now,
+            during_tts=during_tts,
+        )
+
+    def _transcribe_clean(self, audio_np) -> str:
+        utt = self._transcribe_utterance(audio_np)
+        return utt.text if utt else ""
 
     def toggle_voice_input(self):
         if not VOICE_AVAILABLE:
@@ -3211,15 +3362,15 @@ class LocalAIApp:
 
     def _record_and_transcribe(self):
         try:
-            audio_np, _ = self._record_until_silence(max_seconds=22, silence_limit=1.4, threshold=0.012)
+            audio_np, _, t_start, t_end = self._record_until_silence(max_seconds=22, silence_limit=1.2)
             if audio_np is None:
                 self.ui(lambda: self.append_text("[Тишина — речь не услышана]\n\n", "system"))
                 return
             if self.whisper_model is None:
                 self.ui(lambda: self.voice_btn.config(text="⏳ Whisper..."))
-            text = self._transcribe_clean(audio_np)
-            if text and not self._is_hallucination(text):
-                self.ui(lambda t=text: self.process_user_input(t))
+            utt = self._transcribe_utterance(audio_np, started_at=t_start, ended_at=t_end, during_tts=False)
+            if utt is not None:
+                self.ui(lambda u=utt: self._handle_utterance(u))
             else:
                 self.ui(lambda: self.append_text("[Речь не распознана]\n\n", "system"))
         except Exception as exc:
@@ -3242,47 +3393,46 @@ class LocalAIApp:
     def _wake_loop(self):
         try:
             if self.whisper_model is None:
-                self.ui(lambda: self.append_text("[Загрузка голосовой модели Whisper...]\n", "system"))
+                self.ui(lambda: self.append_text("[Загрузка Silero VAD + Whisper...]\n", "system"))
+                self._ensure_vad()
                 self._ensure_whisper()
                 self.ui(lambda: self.append_text(f"[Микрофон активен! {self.settings['name']} слушает...]\n\n", "system"))
 
             while self._wake_on and not self.closing:
                 if self.is_recording:
-                    time.sleep(0.12)
+                    time.sleep(0.10)
                     continue
                 try:
-                    audio_np, during_tts_probe = self._record_until_silence(max_seconds=16, silence_limit=1.2, threshold=0.014)
+                    audio_np, during_tts_probe, t_start, t_end = self._record_until_silence(max_seconds=16, silence_limit=0.95)
                     if not self._wake_on or self.closing:
                         break
                     if audio_np is None:
                         continue
 
-                    raw_text = self._transcribe_clean(audio_np)
-                    if not raw_text or self._is_hallucination(raw_text):
+                    utt = self._transcribe_utterance(audio_np, started_at=t_start, ended_at=t_end, during_tts=during_tts_probe)
+                    if utt is None:
                         if during_tts_probe:
                             probe_rms = float(np.sqrt(np.mean(audio_np * audio_np)))
                             self.learned_speaker_rms = max(self.learned_speaker_rms * 0.96, min(0.12, probe_rms))
                         continue
 
-                    user_only_text = self._extract_non_echo_user_speech(raw_text)
+                    user_only_text = self._extract_non_echo_user_speech(utt.text)
                     if not user_only_text:
-                        # 100% Alexa's own loudspeaker voice! Learn speaker RMS ceiling and NEVER interrupt her!
                         if during_tts_probe:
                             probe_rms = float(np.sqrt(np.mean(audio_np * audio_np)))
                             self.learned_speaker_rms = max(self.learned_speaker_rms * 0.96, min(0.12, probe_rms))
                         continue
 
-                    # Verified genuine user speech! If Alexa was speaking, stop her immediately and capture continuation if user is still talking!
-                    text = user_only_text if during_tts_probe else raw_text
+                    text = user_only_text if during_tts_probe else utt.text
                     if during_tts_probe and self.is_speaking:
                         self.stop_speaking()
                         self.mute_mic_until = 0.0
-                        # Listen briefly (up to 4s with short 0.85s silence) in case user is still finishing their sentence!
-                        tail_np, _ = self._record_until_silence(max_seconds=5, silence_limit=0.85, threshold=0.013)
+                        tail_np, _, _, tail_end = self._record_until_silence(max_seconds=5, silence_limit=0.80)
                         if tail_np is not None:
-                            tail_txt = self._transcribe_clean(tail_np)
-                            if tail_txt and not self._is_hallucination(tail_txt):
-                                text = (text + " " + tail_txt).strip()
+                            tail_utt = self._transcribe_utterance(tail_np)
+                            if tail_utt:
+                                text = (text + " " + tail_utt.text).strip()
+                                t_end = tail_end
 
                     lower = text.lower()
                     name_hint = self.settings.get("name", "Алекса")
@@ -3291,15 +3441,17 @@ class LocalAIApp:
                     if self._no_wake_on or self.dictation_mode:
                         cleaned_cmd = text if self.dictation_mode else re.sub(rf"(?i)^(?:{'|'.join(re.escape(v) for v in wake_variants)})[,:\s]+", "", text).strip()
                         if cleaned_cmd:
-                            self.ui(lambda c=cleaned_cmd: self.process_user_input(c))
+                            final_utt = Utterance(text=cleaned_cmd, confidence=utt.confidence, started_at=t_start, ended_at=t_end, during_tts=during_tts_probe)
+                            self.ui(lambda u=final_utt: self._handle_utterance(u))
                     elif any(w in lower for w in wake_variants):
                         cmd = re.sub(rf"(?i)^.*?(?:{'|'.join(re.escape(v) for v in wake_variants)})[,:\s]*", "", text).strip()
                         if cmd:
-                            self.ui(lambda c=cmd: self.process_user_input(c))
+                            final_utt = Utterance(text=cmd, confidence=utt.confidence, started_at=t_start, ended_at=t_end, during_tts=during_tts_probe)
+                            self.ui(lambda u=final_utt: self._handle_utterance(u))
                         else:
                             self.ui(self.toggle_voice_input)
                 except Exception:
-                    time.sleep(0.4)
+                    time.sleep(0.35)
         finally:
             self.wake_thread_running = False
 
